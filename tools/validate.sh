@@ -94,6 +94,14 @@ run_static_checks() {
         tests/test_slang_power.c main/slang_power.c \
         -o "${test_dir}/test_slang_power"
     "${test_dir}/test_slang_power"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_slang_nav.c main/slang_nav.c main/slang_core.c \
+        -o "${test_dir}/test_slang_nav"
+    "${test_dir}/test_slang_nav"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_slang_view.c main/slang_view.c main/slang_core.c \
+        -o "${test_dir}/test_slang_view"
+    "${test_dir}/test_slang_view"
 
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Icomponents/bsp/src \
         tests/test_bsp_display_rounding.c components/bsp/src/bsp_display_rounding.c \
@@ -141,6 +149,7 @@ run_static_checks() {
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_archive_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_install_passport_skills.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_slang_layout.py
     rm -rf "${test_dir}"
     echo "Host tests: PASS"
     if [[ "${actionlint_skipped}" == 1 ]]; then
