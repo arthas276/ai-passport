@@ -2,12 +2,18 @@
 
 # BLE CONSOLE - 蓝牙串口巡检控制台
 
-> 状态：开发中
+> 状态：已实现——链路建立、CCCD 订阅与发送已在 BCL60-BLE 真机验证
+> （2026-12-02）；通知回显待串口对端验证
 > 硬件：FoloToy AI Passport（ESP32-C3、240x320 ST7789P3、三 ADC 按键）；无音频需求
 > 目标分支：feature/ble-console（基 origin/main 1c9e8b1）
 > PRD 版本：v1.0（2026-11-13 初版：BLE central 巡检控制台——扫描连接 BLE 透传型
 > 串口适配器，向交换机/路由器 console 口发送内置运维命令库并滚屏查看回显；
 > 可行性结论见 D:\claude\ai-passport-ble-serial-feasibility.md，2026-10-21）
+> PRD 更新：2026-11-30/12-01——先列全部服务再匹配（适配器容错）、按 MTU
+> 分块发送、OUTPUT 13 行、LINK 状态行显示「SENT <命令>」
+> PRD 更新：2026-12-02——描述符发现改从 notify 值句柄读到其特征定义末尾
+> （BCL60-BLE 真机验证：`cccd ok 17`）、发现调用返回值逐个检查、页脚新增
+> SVC/CHR/DSC TIMEOUT、OUTPUT 长按在链路已断时同样回 SCAN
 > 模式：创作者选定的运维工具 play（方向 B：设备作 central 主控端）
 
 ## 1. 产品概述
@@ -24,23 +30,33 @@
   采购必须选 BLE 透传型 + RS232 电平款。
 - 固件需开 `CONFIG_BT_NIMBLE_ROLE_CENTRAL=y` + `ROLE_OBSERVER=y`
   （基线默认均为 n）；单连接。
-- 服务识别：按候选 UUID 逐个 `disc_svc_by_uuid`：NUS
-  `6e400001-b5a3-f393-e0a9-e50e24dcca9e` → `FFF0` → `FFE0` → `AE00`；
-  特征不写死 UUID，按属性挑：write = 首个含 WRITE/WRITE_NR 的特征，
-  notify = 首个含 NOTIFY/INDICATE 的特征（含则找 0x2902 CCCD 并写 01 00）。
-- 连接后 `ble_gattc_exchange_mtu`；发送 = `ble_hs_mbuf_from_flat` +
-  `ble_gattc_write`（每行尾补 `\r\n`）；宏逐行间隔 300ms。
+- 服务识别：先列全部服务（`ble_gattc_disc_all_svcs`，ATT Read By Group
+  Type），再按优先级取命中的候选：NUS
+  `6e400001-b5a3-f393-e0a9-e50e24dcca9e` → `FFF0` → `FFE0` → `AE00`。
+  不用 Find By Type Value（`disc_svc_by_uuid`）：BCL60-BLE 适配器对它的应答
+  会让 NimBLE 报 `SVC ERR` 自断，而 Read By Group Type 正常。特征不写死
+  UUID，按属性挑：write = 首个含 WRITE/WRITE_NR 的特征，notify = 首个含
+  NOTIFY/INDICATE 的特征（取 notify 值句柄后的第一个 0x2902 CCCD 写 01 00，
+  一个都没列出时写值句柄 +1；描述符从 notify 值句柄之后读到该特征定义的
+  最后一个句柄）。每次发现调用的返回值都检查：同步失败不会建立 ATT 过程，
+  之后既没有回调也不会触发 NimBLE 的 30s 无应答超时；对端一直不应答的发现
+  以页脚 SVC/CHR/DSC TIMEOUT 结束链路。
+- 连接后 `ble_gattc_exchange_mtu`；发送 = 每行尾补 `\r\n`，按不超过
+  MTU−3 字节拆成连续 ATT 写（NimBLE 对超长 PDU 静默截断；拆分由
+  `cc_cmd_tx_plan` 完成、主机测试覆盖；NimBLE 按连接排队 ATT 请求，分块
+  顺序不乱）；宏逐行间隔 300ms。
 - 无 RTC / 无 NVS 需求 v1（不记历史）。
 
 ## 3. 界面与按键（240x320，Montserrat 14/20，全 ASCII）
 
 | 屏 | 布局（像素预算） | 按键 |
 | --- | --- | --- |
-| SCAN | 标题 "SCAN" y10(20px)+右上电量；设备行 y38+33i h30（pad3，名字 20px LV_LABEL_LONG_DOT 上限 150px、右副行 RSSI 14px "−67"）；底部统计 y302 "N FOUND - SCANNING/IDLE"；胶囊 "OK: LINK   LONG: RESCAN" | UP/DOWN 选；OK 连接；长按 OK 重扫；开机自动扫 8s |
-| LINK | 标题=对端名（20px 居中 LONG_DOT 150px，与右上电量留距）；状态行 y34 "LINK -67dBm MTU 247"（14px muted）；命令行 y54+33i h30（左=命令文本 14px ≤21 字符 ≈158px，右=组标签 GEN/HW/CS/MAC ≤34px，合计 ≤202px 行内宽）；胶囊 "OK: SEND   LONG: VIEW" | UP/DOWN 滚列表；OK 发送（宏=逐行）；长按 OK 进 OUTPUT |
-| OUTPUT | 标题 "OUTPUT" y10；副行 y32 "%u LINES"（14px）；回显区 x8 y52 w224 h228：10 逻辑行窗口（14px 行高 16px，视宽列 28 字符——超长行在纯模块内软折行）；胶囊 "OK: CMD   LONG: UNLINK" | UP/DOWN 整窗滚动（DOWN 钳到末窗）；OK 回 LINK；长按 OK 断开回 SCAN |
+| SCAN | 标题 "SCAN" y10(20px)+右上电量；统计行 y36 "N FOUND - SCAN/IDLE/<原因>"（14px，216px 盒，LV_LABEL_LONG_DOT）；设备行 y56+30i h28（pad2，名字 20px LV_LABEL_LONG_DOT 上限 150px、右侧 RSSI 14px），8 行表上的 7 行窗口；胶囊 "OK: LINK   LONG: RESCAN" | UP/DOWN 选；OK 连接；长按 OK 重扫；开机自动扫 8s |
+| LINK | 标题=对端名（20px 居中 LONG_DOT 150px，与右上电量留距）；状态行 y36，固定 216x16 盒（14px muted）：首次发送前 "LINK -67dBm MTU 247"，之后 "SENT <命令>"（两者都在 204px 字宽契约预算内）；命令行 y56+33i h30，6 行窗口（左=命令文本 14px ≤21 字符，右=组标签 GEN/HW/CS/MAC，合计 ≤194px 选中行内宽）；胶囊 "OK: SEND   LONG: VIEW" | UP/DOWN 滚列表；OK 发送（宏=逐行）；长按 OK 进 OUTPUT |
+| OUTPUT | 标题 "OUTPUT" y10；副行 y36 "%u LINES"（14px）；回显区 x8 y56 w224 h208：13 逻辑行窗口，每行一个 224x16 裁剪单元（14px 行高 16px）；超长行在纯模块内软折行 28 列，仍宽于 224px 的行在右缘截断；胶囊 "OK: CMD   LONG: UNLINK" | UP/DOWN 整窗滚动（DOWN 钳到末窗）；OK 回 LINK；长按 OK 断开回 SCAN |
 
-- 返回规则：每屏恰有一个手势回上级（OUTPUT/LINK 长按=断开，CAPS 见胶囊提示）。
+- 返回规则：每屏恰有一个手势回上级（LINK 长按=进 OUTPUT，OUTPUT 长按=断开
+  回 SCAN，链路已断时同样回 SCAN；见胶囊提示）。
 - 空扫描态：屏中提示 "NO DEVICES - LONG OK TO SCAN"。
 - 电源：SCAN 闲置 10s 调光 30%、60s 深睡（按键唤醒，key_guard 强制接线）；
   SCANNING/LINK/OUTPUT 不睡。
@@ -60,7 +76,8 @@ int status / ip int brief / cdp ne / log）、MAC（PATROL HW = screen-length
 
 ```text
 main/
-  cc_cmd.h/.c    - [PURE] 命令表（组标签/单命令/宏）+ 完整性访问器
+  cc_cmd.h/.c    - [PURE] 命令表（组标签/单命令/宏）+ 完整性访问器 + 按 MTU
+                   的分块发送计划
   cc_rxbuf.h/.c  - [PURE] 回显环形缓冲：ANSI 剥除、\r 丢弃、28 列软折行、
                    行计数、窗口切片查询
   cc_ble.h/.c    - NimBLE central 引擎：扫描（名字+RSSI，滤无名）→ 连接 →
@@ -83,12 +100,11 @@ tests/test_cc_cmd.c, tests/test_cc_rxbuf.c
 | 不配对不加密 | 适配器均开放链路 | 配对在 Windows 侧已被证伪为主控端死路（OTP v1.5 笔记反向适用） |
 | 特征按属性挑而非写死 UUID | 四类适配器特征 UUID 不一 | 一次覆盖 NUS/JDY/HM-10/Telink |
 | 显示用缩写命令（disp ip int brief 等） | 行宽预算 + 网工惯用 | VRP/IOS 前缀缩写等价 |
-| 软折行 28 列 | 224px÷7.7px(14px) | 窗口滚动算术精确，长行不爆屏 |
+| 软折行 28 列 + 每行一个裁剪单元 | 224px；Montserrat 14 每字形 3.9–15.8px | 窗口滚动算术精确；超宽行右缘截断，绝不把下方行挤到胶囊底下 |
 | 深睡仅 SCAN 态 | 巡检中绝不睡 | OTP 联机睡死教训 |
 | 风险：C3 central + LVGL 共存内存 | 双门禁 + 真机确认 | NimBLE 已与 LVGL 共存（OTP v1.5），central 增量小 |
 
 ## 7. 交付报告格式
 
 Build / Host tests / Device tests / Unverified 分列。真机检查单：扫描发现
-适配器、连接与自动 CR、单命令往返、宏逐行、滚屏、断开重连、SCAN 深睡唤醒。
-对端联调依赖采购的适配器到位——到位前的真机项仅覆盖开机与 UI 走查。
+适配器、连接与自动 CR、单命令往返、宏逐行、滚屏、断开重连、SCAN 深睡唤醒。对端：2026-11-30 起为 BCL60-BLE（FFE0 服务，FFE1 可写带 notify）。
