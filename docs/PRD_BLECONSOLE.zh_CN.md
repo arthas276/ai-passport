@@ -13,7 +13,9 @@
 > 分块发送、OUTPUT 13 行、LINK 状态行显示「SENT <命令>」
 > PRD 更新：2026-12-02——描述符发现改从 notify 值句柄读到其特征定义末尾
 > （BCL60-BLE 真机验证：`cccd ok 17`）、发现调用返回值逐个检查、页脚新增
-> SVC/CHR/DSC TIMEOUT、OUTPUT 长按在链路已断时同样回 SCAN
+> SVC/CHR/DSC TIMEOUT、OUTPUT 长按在链路已断时同样回 SCAN、输出流入时
+> 屏幕保持点亮、丢弃的回显块计数、ANSI 剥除状态跨块保持、仅 indicate 的
+> 特征写 02 00
 > 模式：创作者选定的运维工具 play（方向 B：设备作 central 主控端）
 
 ## 1. 产品概述
@@ -37,10 +39,15 @@
   会让 NimBLE 报 `SVC ERR` 自断，而 Read By Group Type 正常。特征不写死
   UUID，按属性挑：write = 首个含 WRITE/WRITE_NR 的特征，notify = 首个含
   NOTIFY/INDICATE 的特征（取 notify 值句柄后的第一个 0x2902 CCCD 写 01 00，
-  一个都没列出时写值句柄 +1；描述符从 notify 值句柄之后读到该特征定义的
+  仅支持 indicate 的特征写 02 00；一个都没列出时写值句柄 +1；描述符从
+  notify 值句柄之后读到该特征定义的
   最后一个句柄）。每次发现调用的返回值都检查：同步失败不会建立 ATT 过程，
   之后既没有回调也不会触发 NimBLE 的 30s 无应答超时；对端一直不应答的发现
   以页脚 SVC/CHR/DSC TIMEOUT 结束链路。
+- 回显字节按 96 字节一条的事件上报。桥接任务把每条事件转进派发队列、
+  不丢弃；BLE 队列装不下的块在 host 任务里丢弃并计数，OUTPUT 副行显示
+  计数（「N LINES - N LOST」）。
+- 扫描窗口还开着时请求重扫会被忽略：不会清空列表却不重开窗口。
 - 连接后 `ble_gattc_exchange_mtu`；发送 = 每行尾补 `\r\n`，按不超过
   MTU−3 字节拆成连续 ATT 写（NimBLE 对超长 PDU 静默截断；拆分由
   `cc_cmd_tx_plan` 完成、主机测试覆盖；NimBLE 按连接排队 ATT 请求，分块
@@ -53,13 +60,14 @@
 | --- | --- | --- |
 | SCAN | 标题 "SCAN" y10(20px)+右上电量；统计行 y36 "N FOUND - SCAN/IDLE/<原因>"（14px，216px 盒，LV_LABEL_LONG_DOT）；设备行 y56+30i h28（pad2，名字 20px LV_LABEL_LONG_DOT 上限 150px、右侧 RSSI 14px），8 行表上的 7 行窗口；胶囊 "OK: LINK   LONG: RESCAN" | UP/DOWN 选；OK 连接；长按 OK 重扫；开机自动扫 8s |
 | LINK | 标题=对端名（20px 居中 LONG_DOT 150px，与右上电量留距）；状态行 y36，固定 216x16 盒（14px muted）：首次发送前 "LINK -67dBm MTU 247"，之后 "SENT <命令>"（两者都在 204px 字宽契约预算内）；命令行 y56+33i h30，6 行窗口（左=命令文本 14px ≤21 字符，右=组标签 GEN/HW/CS/MAC，合计 ≤194px 选中行内宽）；胶囊 "OK: SEND   LONG: VIEW" | UP/DOWN 滚列表；OK 发送（宏=逐行）；长按 OK 进 OUTPUT |
-| OUTPUT | 标题 "OUTPUT" y10；副行 y36 "%u LINES"（14px）；回显区 x8 y56 w224 h208：13 逻辑行窗口，每行一个 224x16 裁剪单元（14px 行高 16px）；超长行在纯模块内软折行 28 列，仍宽于 224px 的行在右缘截断；胶囊 "OK: CMD   LONG: UNLINK" | UP/DOWN 整窗滚动（DOWN 钳到末窗）；OK 回 LINK；长按 OK 断开回 SCAN |
+| OUTPUT | 标题 "OUTPUT" y10；副行 y36 "%u LINES"（14px；丢过回显块时追加「- %u LOST」）；回显区 x8 y56 w224 h208：13 逻辑行窗口，每行一个 224x16 裁剪单元（14px 行高 16px）；超长行在纯模块内软折行 28 列，仍宽于 224px 的行在右缘截断；胶囊 "OK: CMD   LONG: UNLINK" | UP/DOWN 整窗滚动（DOWN 钳到末窗）；OK 回 LINK；长按 OK 断开回 SCAN |
 
 - 返回规则：每屏恰有一个手势回上级（LINK 长按=进 OUTPUT，OUTPUT 长按=断开
   回 SCAN，链路已断时同样回 SCAN；见胶囊提示）。
 - 空扫描态：屏中提示 "NO DEVICES - LONG OK TO SCAN"。
 - 电源：SCAN 闲置 10s 调光 30%、60s 深睡（按键唤醒，key_guard 强制接线）；
-  SCANNING/LINK/OUTPUT 不睡。
+  SCANNING/LINK/OUTPUT 不睡；LINK/OUTPUT 在 10 秒没有按键也没有输出后
+  调光 30%，有输出流入或发送完成时保持点亮。
 
 ## 4. 命令库（cc_cmd，[PURE]，主机测试冻结）
 
@@ -83,9 +91,11 @@ main/
   cc_ble.h/.c    - NimBLE central 引擎：扫描（名字+RSSI，滤无名）→ 连接 →
                    MTU 交换 → 候选服务发现 → 按属性选 write/notify 特征 →
                    CCCD 订阅 → 发送队列（单行/宏 300ms 逐行）→ 事件上报队列
+                   （96 字节回显事件，丢块计数）
   cc_ui.h/.c     - SCAN / LINK / OUTPUT 三屏（家族夜航蓝：bg 0x1B263B /
                    卡 0x24344D / 边 0x3A4C6E / muted 0x8D99AE / 青 0x4EA8DE）
-  main.c         - BSP 初始化 → 事件队列（按键/1Hz/BLE）→ 单派发任务
+  main.c         - BSP 初始化 → 事件队列（按键/1Hz/BLE，各 32 条）→ BLE
+                   桥接任务（转发不丢弃）→ 单派发任务
                    （bsp_lvgl_lock 下改 UI）+ 闲置电源策略 + key_guard
 tests/test_cc_cmd.c, tests/test_cc_rxbuf.c
 ```

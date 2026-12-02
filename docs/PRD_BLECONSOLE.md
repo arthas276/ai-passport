@@ -15,7 +15,9 @@
 > PRD update: 2026-12-02 - descriptor discovery runs from the notify value
 > handle to the end of its definition (device-verified on BCL60-BLE:
 > `cccd ok 17`), discovery return values checked, SVC/CHR/DSC TIMEOUT footer
-> notes, OUTPUT long-press returns to SCAN even without a link
+> notes, OUTPUT long-press returns to SCAN even without a link, screen
+> stays lit while output streams, dropped response chunks counted, escape
+> filter state kept across chunks, indicate-only subscribe (02 00)
 > Mode: creator-selected ops-tool play (direction B: device as central)
 
 ## 1. Product Overview
@@ -43,13 +45,20 @@
   Characteristics are chosen by property, not by UUID: write = first
   characteristic with WRITE/WRITE_NR, notify = first with NOTIFY/INDICATE
   (subscribe by writing 01 00 to the first 0x2902 CCCD after the notify
-  value, or to the value handle + 1 when none is listed; the descriptors
+  value - 02 00 when the characteristic only indicates - or to the
+  value handle + 1 when none is listed; the descriptors
   are read from the handle after the notify value to the last handle of
   that characteristic's definition).
 - Every discovery call's return value is checked: a synchronous failure
   starts no ATT procedure, so neither a callback nor NimBLE's 30 s
   unresponsive timeout would follow. A discovery the peer never answers ends
   the link with the footer note SVC/CHR/DSC TIMEOUT.
+- Response bytes arrive as 96-byte events. The bridge task forwards every
+  event to the dispatch queue without dropping; a chunk the BLE queue
+  cannot take is dropped in the host task and counted, and OUTPUT shows
+  the count ("N LINES - N LOST").
+- A rescan requested while a scan window is open is ignored: the list is
+  not cleared without a new window.
 - After connect: `ble_gattc_exchange_mtu`; a line with `\r\n` appended is
   sent as consecutive ATT writes of at most MTU - 3 bytes (NimBLE truncates
   a longer PDU silently; `cc_cmd_tx_plan` is host-tested, and NimBLE queues
@@ -63,7 +72,7 @@
 | --- | --- | --- |
 | SCAN | title "SCAN" y10 (20px) + battery top-right; stats line y36 "N FOUND - SCAN/IDLE/<reason>" (14px, 216px box, LV_LABEL_LONG_DOT); device rows y56+30i h28 (pad 2; name 20px LV_LABEL_LONG_DOT capped at 150px, right RSSI 14px), a 7-row window over the 8-row table; pill "OK: LINK   LONG: RESCAN" | UP/DOWN select; OK connect; long OK rescan; auto-scan 8 s at boot |
 | LINK | title = peer name (20px centered, LONG_DOT 150px, clear of the battery); status y36 in a fixed 216x16 box (14px muted): "LINK -67dBm MTU 247" until the first send, then "SENT <command>" (both within the 204px frozen-glyph budget); command rows y56+33i h30 in a 6-row window (left = command text 14px, ≤21 chars; right = group tag GEN/HW/CS/MAC; together ≤194px inside a selected row); pill "OK: SEND   LONG: VIEW" | UP/DOWN scroll list; OK send (macros line-by-line); long OK opens OUTPUT |
-| OUTPUT | title "OUTPUT" y10; sub y36 "%u LINES" (14px); response area x8 y56 w224 h208: 13 logical lines per window, one 224x16 clipped cell per line (14px text, 16px line height); lines are soft-wrapped at 28 columns in the pure module, and a row still wider than 224px is cut at the right edge; pill "OK: CMD   LONG: UNLINK" | UP/DOWN page scroll (DOWN clamps to last window); OK back to LINK; long OK disconnect to SCAN |
+| OUTPUT | title "OUTPUT" y10; sub y36 "%u LINES" (14px; "- %u LOST" appended when response chunks were dropped); response area x8 y56 w224 h208: 13 logical lines per window, one 224x16 clipped cell per line (14px text, 16px line height); lines are soft-wrapped at 28 columns in the pure module, and a row still wider than 224px is cut at the right edge; pill "OK: CMD   LONG: UNLINK" | UP/DOWN page scroll (DOWN clamps to last window); OK back to LINK; long OK disconnect to SCAN |
 
 - Back rule: every screen has exactly one gesture back up the stack
   (LINK long-press = OUTPUT, OUTPUT long-press = disconnect and return to
@@ -71,6 +80,8 @@
 - Empty scan state: centered "NO DEVICES - LONG OK TO SCAN".
 - Power: SCAN idles dim 30% after 10 s and deep-sleeps after 60 s (button
   wake, key_guard wiring mandatory); SCANNING/LINK/OUTPUT never sleep.
+  LINK and OUTPUT dim 30% after 10 s without a key press or output;
+  incoming output and a finished send keep the screen lit.
 
 ## 4. Command Library (cc_cmd, [PURE], frozen by host tests)
 
@@ -97,11 +108,13 @@ main/
                    → connect → MTU exchange → candidate service discovery
                    → property-based write/notify picks → CCCD subscribe →
                    send queue (single line / 300ms-paced macros) → events
-                   posted to the app queue
+                   posted to the app queue (96-byte response events; a
+                   dropped chunk is counted)
   cc_ui.h/.c     - SCAN / LINK / OUTPUT screens (family night-navy: bg
                    0x1B263B / card 0x24344D / edge 0x3A4C6E / muted
                    0x8D99AE / cyan 0x4EA8DE)
-  main.c         - BSP init → event queues (keys / 1 Hz / BLE) → single
+  main.c         - BSP init → event queues (keys / 1 Hz / BLE, 32 items
+                   each) → BLE bridge task (forwards without dropping) + single
                    dispatch task (mutates UI under bsp_lvgl_lock) + idle
                    power policy + key_guard
 tests/test_cc_cmd.c, tests/test_cc_rxbuf.c
