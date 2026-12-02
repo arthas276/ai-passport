@@ -85,3 +85,20 @@ const char *cc_cmd_line(uint8_t idx, uint16_t i) {
     }
     return "";
 }
+
+uint16_t cc_cmd_tx_chunk(uint16_t mtu) {
+    return mtu > CC_ATT_MTU_DEFAULT ? (uint16_t)(mtu - 3u)
+                                    : CC_TX_CHUNK_MIN;
+}
+
+uint8_t cc_cmd_tx_plan(uint16_t mtu, uint16_t len, uint16_t *sizes,
+                       uint8_t max) {
+    uint16_t chunk = cc_cmd_tx_chunk(mtu);
+    uint8_t n = 0;
+    while (len > 0 && n < max) {
+        sizes[n] = len > chunk ? chunk : len;
+        len = (uint16_t)(len - sizes[n]);
+        n++;
+    }
+    return n;
+}

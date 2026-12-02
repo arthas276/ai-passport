@@ -3,7 +3,7 @@
 // Console bytes in, logical display lines out: \r dropped, ANSI escapes
 // stripped (ESC through the next alphabetic), non-printables dropped, and
 // everything soft-wrapped at CC_RX_COLS columns so the OUTPUT window's
-// scroll arithmetic is exact (10 lines x 16 px in a 228 px area).
+// scroll arithmetic is exact (13 lines x 16 px in a 208 px area).
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

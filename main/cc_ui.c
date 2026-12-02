@@ -24,9 +24,9 @@
 #define C_ACCENT 0x4EA8DE
 #define C_BAD    0xE76F51
 
-#define SCAN_ROWS 8u
+#define SCAN_ROWS 7u      // visible window rows; the scan table caps at 8
 #define LINK_ROWS 6u      // visible command window (23 entries scroll under)
-#define VIEW_LINES 14u    // 228 px response area / 16 px line height
+#define VIEW_LINES 13u    // body 56..264 at 16 px lines; pill top edge y=276
 #define VIEW_MAX_LEN (VIEW_LINES * (CC_RX_COLS + 1) + 1)
 
 typedef enum { SCR_SCAN = 0, SCR_LINK, SCR_VIEW } screen_id_t;
@@ -59,7 +59,8 @@ static lv_obj_t *s_scan_cards[SCAN_ROWS], *s_scan_names[SCAN_ROWS],
 static lv_obj_t *s_link_status, *s_link_pill;
 static lv_obj_t *s_link_cards[LINK_ROWS], *s_link_labels[LINK_ROWS],
     *s_link_tags[LINK_ROWS];
-static lv_obj_t *s_view_sub, *s_view_body, *s_view_pill;
+static lv_obj_t *s_view_sub, *s_view_pill;
+static lv_obj_t *s_view_rows[VIEW_LINES];
 static char s_view_text[VIEW_MAX_LEN];
 
 static void enter_scan(void);
@@ -138,15 +139,23 @@ static void hint_pill_set(lv_obj_t *pill, const char *text) {
 // ---------------------------------------------------------------------------
 
 static void refresh_scan(void) {
-    uint8_t shown = s_dev_n < SCAN_ROWS ? s_dev_n : SCAN_ROWS;
+    // 7-row window over the up-to-8-row table, driven by the selection the
+    // same way LINK windows its commands; display order = insertion order.
+    uint8_t top = s_scan_sel >= SCAN_ROWS - 1
+                      ? (uint8_t)(s_scan_sel - (SCAN_ROWS - 2))
+                      : 0;
+    if (s_dev_n >= SCAN_ROWS && top + SCAN_ROWS > s_dev_n) {
+        top = (uint8_t)(s_dev_n - SCAN_ROWS);
+    }
     for (uint8_t i = 0; i < SCAN_ROWS; i++) {
-        bool visible = i < shown;
+        uint8_t idx = (uint8_t)(top + i);
+        bool visible = idx < s_dev_n;
         lv_obj_set_style_border_width(s_scan_cards[i],
-                                      visible && i == s_scan_sel ? 2 : 0, 0);
+                                      visible && idx == s_scan_sel ? 2 : 0, 0);
         lv_obj_set_style_border_color(s_scan_cards[i], lv_color_hex(C_ACCENT), 0);
         if (visible) {
-            lv_label_set_text(s_scan_names[i], s_devs[i].name);
-            lv_label_set_text_fmt(s_scan_rssis[i], "%d", s_devs[i].rssi);
+            lv_label_set_text(s_scan_names[i], s_devs[idx].name);
+            lv_label_set_text_fmt(s_scan_rssis[i], "%d", s_devs[idx].rssi);
         }
     }
     if (s_note[0]) {
@@ -163,19 +172,23 @@ static void refresh_scan(void) {
 static void enter_scan(void) {
     s_scr_id = SCR_SCAN;
     s_scan_sel = 0;
-    s_note[0] = '\0';
+    // Keep s_note: CLOSED/NOTE stores the disconnect reason right before
+    // entering SCAN, and the footer must show it until the next scan starts.
     lv_obj_t *scr = screen_create();
     header(scr, "SCAN");
 
     for (uint8_t i = 0; i < SCAN_ROWS; i++) {
-        int y = 38 + (int)i * 33;
+        // Geometry budget (240x320): stats line 36..52, rows 56..264 at
+        // pitch 30 / height 28 (Montserrat 20 line 22 + 2*2 pad), 12 px
+        // clear of the hint pill whose top edge sits at y=276.
+        int y = 56 + (int)i * 30;
         s_scan_cards[i] = lv_obj_create(scr);
         lv_obj_set_pos(s_scan_cards[i], 16, y);
-        lv_obj_set_size(s_scan_cards[i], 208, 30);
+        lv_obj_set_size(s_scan_cards[i], 208, 28);
         lv_obj_set_style_radius(s_scan_cards[i], 8, 0);
         lv_obj_set_style_bg_color(s_scan_cards[i], lv_color_hex(C_CARD), 0);
         lv_obj_set_style_border_width(s_scan_cards[i], 0, 0);
-        lv_obj_set_style_pad_all(s_scan_cards[i], 3, 0);
+        lv_obj_set_style_pad_all(s_scan_cards[i], 2, 0);
         lv_obj_remove_flag(s_scan_cards[i], LV_OBJ_FLAG_SCROLLABLE);
 
         s_scan_names[i] = lv_label_create(s_scan_cards[i]);
@@ -203,7 +216,9 @@ static void enter_scan(void) {
     s_scan_stats = lv_label_create(scr);
     lv_obj_set_style_text_font(s_scan_stats, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_scan_stats, lv_color_hex(C_MUTED), 0);
-    lv_obj_align(s_scan_stats, LV_ALIGN_TOP_MID, 0, 302);
+    lv_obj_set_width(s_scan_stats, 216);
+    lv_label_set_long_mode(s_scan_stats, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_scan_stats, LV_ALIGN_TOP_LEFT, 12, 36);
     lv_label_set_text(s_scan_stats, "");
 
     s_scan_pill = hint_pill_create(scr);
@@ -230,11 +245,10 @@ static void refresh_link(void) {
         lv_label_set_text(s_link_tags[i], cc_grp_tag(CC_CMDS[idx].grp));
     }
     if (s_last_sent[0]) {
-        lv_label_set_text_fmt(s_link_status, "LINK %ddBm MTU %u - %s",
-                              s_peer_rssi, s_mtu, s_last_sent);
+        lv_label_set_text_fmt(s_link_status, "SENT %s", s_last_sent);
     } else {
-        lv_label_set_text_fmt(s_link_status, "LINK %ddBm MTU %u", s_peer_rssi,
-                              s_mtu);
+        lv_label_set_text_fmt(s_link_status, "LINK %ddBm MTU %u",
+                              s_peer_rssi, s_mtu);
     }
 }
 
@@ -247,6 +261,12 @@ static void enter_link(void) {
     lv_obj_set_style_text_font(s_link_status, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_link_status, lv_color_hex(C_MUTED), 0);
     lv_obj_align(s_link_status, LV_ALIGN_TOP_LEFT, 12, 36);
+    // One text line between the header and the first command card (y 56):
+    // fixed box, so an over-long status cannot wrap onto the card. The
+    // frozen-glyph test keeps both status texts inside it.
+    lv_obj_set_size(s_link_status, 216, 16);
+    lv_label_set_long_mode(s_link_status, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_remove_flag(s_link_status, LV_OBJ_FLAG_SCROLLABLE);
     lv_label_set_text(s_link_status, "");
 
     for (uint8_t i = 0; i < LINK_ROWS; i++) {
@@ -290,9 +310,15 @@ static void refresh_view(void) {
     if (lines > VIEW_LINES && s_view_first > lines - VIEW_LINES) {
         s_view_first = (uint16_t)(lines - VIEW_LINES);
     }
-    cc_rx_window(&s_rx, s_view_first, VIEW_LINES, s_view_text,
-                 sizeof(s_view_text));
-    lv_label_set_text(s_view_body, s_view_text);
+    uint16_t shown = cc_rx_window(&s_rx, s_view_first, VIEW_LINES,
+                                  s_view_text, sizeof(s_view_text));
+    char *line = s_view_text;
+    for (uint16_t i = 0; i < VIEW_LINES; i++) {
+        char *end = strchr(line, '\n');
+        if (end) *end = '\0';
+        lv_label_set_text(s_view_rows[i], i < shown ? line : "");
+        if (end) line = end + 1;
+    }
     lv_label_set_text_fmt(s_view_sub, "%u LINES", lines);
 }
 
@@ -308,12 +334,21 @@ static void enter_view(void) {
     lv_obj_align(s_view_sub, LV_ALIGN_TOP_LEFT, 12, 36);
     lv_label_set_text(s_view_sub, "");
 
-    s_view_body = lv_label_create(scr);
-    lv_obj_set_style_text_font(s_view_body, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_view_body, lv_color_hex(C_INK), 0);
-    lv_obj_set_pos(s_view_body, 8, 56);
-    lv_obj_set_width(s_view_body, 224);
-    lv_label_set_text(s_view_body, "");
+    // One 224x16 cell per line, y 56..264. Montserrat 14 is proportional
+    // (3.9-15.8 px per glyph), so a 28-column line of digits or capitals
+    // runs past 224 px; a clipped cell keeps it on its own row instead of
+    // wrapping the rows below it under the hint pill (y 276).
+    for (uint16_t i = 0; i < VIEW_LINES; i++) {
+        lv_obj_t *row = lv_label_create(scr);
+        lv_obj_set_style_text_font(row, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(row, lv_color_hex(C_INK), 0);
+        lv_obj_set_pos(row, 8, 56 + (int)i * 16);
+        lv_obj_set_size(row, 224, 16);
+        lv_label_set_long_mode(row, LV_LABEL_LONG_MODE_CLIP);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_label_set_text(row, "");
+        s_view_rows[i] = row;
+    }
 
     s_view_pill = hint_pill_create(scr);
     hint_pill_set(s_view_pill, "OK: CMD   LONG: UNLINK");
@@ -332,6 +367,16 @@ static void wake(void) {
     }
 }
 
+// OUTPUT long OK: CLOSED normally follows and enters SCAN. When the link is
+// already gone no CLOSED event will follow, so go back now instead of
+// stranding the screen with no way out.
+static void unlink(void) {
+    if (!cc_ble_disconnect()) {
+        strlcpy(s_note, "LINK LOST", sizeof(s_note));
+        enter_scan();
+    }
+}
+
 void cc_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
     wake();
     if (!s_scr) return;   // screens not built yet
@@ -339,7 +384,7 @@ void cc_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
         switch (s_scr_id) {
         case SCR_SCAN: cc_ble_scan_start(8000); break;
         case SCR_LINK: enter_view(); break;
-        default:       cc_ble_disconnect(); break;
+        default:       unlink(); break;
         }
         return;
     }
@@ -411,8 +456,12 @@ void cc_ui_handle_ble(const cc_ble_ev_t *ev) {
     case CC_BLE_EV_SCAN:
         s_scanning = ev->scanning;
         s_dev_n = cc_ble_scan_snapshot(s_devs, CC_BLE_DEV_MAX);
-        if (s_dev_n && s_note[0] && strcmp(s_note, "CONNECTING") == 0) {
-            s_note[0] = '\0';
+        // A fresh scan retires any stale footer reason (CONNECTING, CLOSED,
+        // NO UART SVC); mid-scan updates keep a cleared note cleared.
+        if (ev->scanning) s_note[0] = '\0';
+        // A shrunken table must leave the selection inside it.
+        if (s_scan_sel >= s_dev_n) {
+            s_scan_sel = s_dev_n ? (uint8_t)(s_dev_n - 1) : 0;
         }
         if (s_scr_id == SCR_SCAN) refresh_scan();
         break;

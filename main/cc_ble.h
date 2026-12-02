@@ -56,4 +56,5 @@ void cc_ble_connect(uint8_t idx);
 // Link state and outgoing traffic.
 bool cc_ble_ready(void);
 void cc_ble_send(uint8_t cmd_idx);   // queues one command (or macro batch)
-void cc_ble_disconnect(void);
+// Returns false when there is no connection to end: no CLOSED event follows.
+bool cc_ble_disconnect(void);

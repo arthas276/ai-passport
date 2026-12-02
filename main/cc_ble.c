@@ -1,8 +1,9 @@
 // cc_ble.c - NimBLE central engine. See cc_ble.h for the threading contract.
 //
-// Connection flow: CONNECT event -> MTU exchange -> probe candidate service
-// UUIDs (NUS, FFF0, FFE0, AE00) -> list characteristics, pick write/notify
-// by property -> subscribe via a 0x2902 CCCD write when present -> LINKED.
+// Connection flow: CONNECT event -> MTU exchange -> discover all services and
+// keep the highest-priority UART service present (NUS, FFF0, FFE0, AE00) ->
+// list characteristics, pick write/notify by property -> subscribe via a
+// 0x2902 CCCD write when present -> LINKED.
 #include "cc_ble.h"
 
 #include <string.h>
@@ -24,12 +25,21 @@
 
 static const char *TAG = "cc_ble";
 
+// One log line per discovery step; on for adapter bring-up.
+#define CC_BLE_TRACE 1
+
+#if CC_BLE_TRACE
+#define CC_TRACE(...) ESP_LOGI(TAG, __VA_ARGS__)
+#else
+#define CC_TRACE(...) do { } while (0)
+#endif
+
 #define CC_SCAN_DEFAULT_MS 8000
 #define CC_CONN_TIMEOUT_MS 4000
 #define CC_MACRO_GAP_MS 300
 
 // Nordic UART Service + the three transparent-UART families most BLE serial
-// adapters use (JDY FFF0, HM-10 FFE0, Telink AE00).
+// adapters use (JDY FFF0, HM-10 FFE0, Telink AE00), highest priority first.
 static const ble_uuid128_t CC_SVC_NUS = BLE_UUID128_INIT(
     0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0,
     0x93, 0xf3, 0xa3, 0xb5, 0x01, 0x00, 0x40, 0x6e);
@@ -39,8 +49,16 @@ static const ble_uuid16_t CC_SVC_FFE0 =
     BLE_UUID16_INIT(0xffe0);
 static const ble_uuid16_t CC_SVC_AE00 =
     BLE_UUID16_INIT(0xae00);
-static const ble_uuid_t *const CC_SVC_CANDIDATES[] = {
-    &CC_SVC_NUS.u, &CC_SVC_FFF0.u, &CC_SVC_FFE0.u, &CC_SVC_AE00.u,
+typedef struct {
+    const ble_uuid_t *uuid;
+    const char *name;
+    uint16_t alias;       // the same UUID in its 128-bit base spelling; 0 = none
+} cc_svc_cand_t;
+static const cc_svc_cand_t CC_SVC_CANDIDATES[] = {
+    { &CC_SVC_NUS.u, "NUS", 0 },
+    { &CC_SVC_FFF0.u, "FFF0", 0xfff0 },
+    { &CC_SVC_FFE0.u, "FFE0", 0xffe0 },
+    { &CC_SVC_AE00.u, "AE00", 0xae00 },
 };
 #define CC_SVC_CAND_COUNT \
     (sizeof(CC_SVC_CANDIDATES) / sizeof(CC_SVC_CANDIDATES[0]))
@@ -63,12 +81,13 @@ static bool s_connected;
 static char s_peer_name[24];
 static int8_t s_peer_rssi;
 static uint16_t s_mtu;
-static uint8_t s_svc_idx;
+static uint8_t s_svc_pri;
 static bool s_svc_found;
 static uint16_t s_svc_start, s_svc_end;
 static uint16_t s_write_h;
 static bool s_write_no_rsp;
 static uint16_t s_notify_h;
+static uint16_t s_dsc_end;   // last handle of the notify characteristic's definition
 static uint16_t s_cccd_h;
 static volatile bool s_link_ready;
 
@@ -92,18 +111,51 @@ static void post(uint8_t kind, const char *note) {
 static void link_reset(void) {
     s_connected = false;
     s_link_ready = false;
-    s_svc_idx = 0;
+    s_svc_pri = CC_SVC_CAND_COUNT;
     s_svc_found = false;
     s_write_h = 0;
     s_write_no_rsp = false;
     s_notify_h = 0;
+    s_dsc_end = 0;
     s_cccd_h = 0;
 }
 
-static void fail_link(const char *note) {
+// NimBLE hands every GATT callback the same non-NULL error object: status 0
+// delivers one record, BLE_HS_EDONE ends the procedure, anything else is a
+// failure. A discovery callback returns fail_link() to drop the rest of the
+// reply.
+static int fail_link(const char *note) {
+    CC_TRACE("link failed: %s", note);
     if (s_conn) ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
     link_reset();
     post(CC_BLE_EV_CLOSED, note);
+    return 1;
+}
+
+// True for a callback that has nothing left to decide: another link, a link
+// already reset, or one that is going away (NimBLE fails pending procedures
+// with ENOTCONN before it reports BLE_GAP_EVENT_DISCONNECT, which owns the
+// reset and the footer reason).
+static bool link_gone(uint16_t conn, const struct ble_gatt_error *err) {
+    return !s_connected || conn != s_conn ||
+           err->status == BLE_HS_ENOTCONN;
+}
+
+// A 16-bit UUID, also when the peer sends it in its 128-bit Bluetooth-base
+// spelling (little-endian: fb 34 9b 5f 80 00 00 80 00 10 00 00 xx xx 00 00);
+// 0 for anything else.
+static uint16_t cc_uuid16(const ble_uuid_any_t *u) {
+    static const uint8_t base[12] = {
+        0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00,
+        0x00,
+    };
+    if (u->u.type == BLE_UUID_TYPE_16) return u->u16.value;
+    if (u->u.type == BLE_UUID_TYPE_128 &&
+        memcmp(u->u128.value, base, sizeof(base)) == 0 &&
+        u->u128.value[14] == 0 && u->u128.value[15] == 0) {
+        return (uint16_t)(u->u128.value[12] | (u->u128.value[13] << 8));
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -115,20 +167,66 @@ static int on_chr_disc(uint16_t conn, const struct ble_gatt_error *err,
 static int on_dsc_disc(uint16_t conn, const struct ble_gatt_error *err,
                        uint16_t chr_val_handle,
                        const struct ble_gatt_dsc *dsc, void *arg);
+static int on_cccd_write(uint16_t conn, const struct ble_gatt_error *err,
+                         struct ble_gatt_attr *attr, void *arg);
+static int on_line_write(uint16_t conn, const struct ble_gatt_error *err,
+                         struct ble_gatt_attr *attr, void *arg);
 static int on_svc_disc(uint16_t conn, const struct ble_gatt_error *err,
                        const struct ble_gatt_svc *svc, void *arg);
 
 static void finish_link(void) {
     // Called once a write characteristic exists. Subscribe if a notify
-    // characteristic with a CCCD was found; adapters without either push
-    // data unprompted, so LINKED is not gated on the subscription write.
+    // characteristic exists (found or assumed CCCD); adapters without one
+    // push data unprompted, so LINKED is not gated on the subscription
+    // write.
+    s_link_ready = true;
+    CC_TRACE("linked mtu=%u write=%u no_rsp=%u notify=%u cccd=%u", s_mtu,
+             s_write_h, s_write_no_rsp, s_notify_h, s_cccd_h);
     if (s_notify_h && s_cccd_h) {
         static const uint16_t enable = 0x0001;
-        ble_gattc_write_flat(s_conn, s_cccd_h, &enable, sizeof(enable),
-                             NULL, NULL);
+        int rc = ble_gattc_write_flat(s_conn, s_cccd_h, &enable,
+                                      sizeof(enable), on_cccd_write, NULL);
+        if (rc != 0) ESP_LOGW(TAG, "cccd write rc=%d", rc);
     }
-    s_link_ready = true;
     post(CC_BLE_EV_LINKED, NULL);
+}
+
+static int on_cccd_write(uint16_t conn, const struct ble_gatt_error *err,
+                         struct ble_gatt_attr *attr, void *arg) {
+    (void)arg;
+    if (conn != s_conn) return 0;
+    if (err->status != 0) {
+        ESP_LOGW(TAG, "cccd write status=%d", err->status);
+    } else {
+        CC_TRACE("cccd ok %u", attr->handle);
+    }
+    return 0;
+}
+
+static int on_line_write(uint16_t conn, const struct ble_gatt_error *err,
+                         struct ble_gatt_attr *attr, void *arg) {
+    (void)arg;
+    if (conn != s_conn) return 0;
+    if (err->status != 0) {
+        ESP_LOGW(TAG, "write status=%d handle=%u", err->status,
+                 attr->handle);
+    } else {
+        CC_TRACE("tx ack %u", attr->handle);
+    }
+    return 0;
+}
+
+// End of the descriptor stage: subscribe to whatever CCCD there is and
+// bring the link up.
+static void descriptors_done(void) {
+    if (!s_cccd_h) {
+        // No 0x2902 reached us; it is conventionally the attribute right
+        // after the notify value, and the write callback reports whether the
+        // peer accepts it.
+        s_cccd_h = (uint16_t)(s_notify_h + 1);
+        CC_TRACE("cccd assumed %u", s_cccd_h);
+    }
+    finish_link();
 }
 
 static int on_dsc_disc(uint16_t conn, const struct ble_gatt_error *err,
@@ -136,54 +234,82 @@ static int on_dsc_disc(uint16_t conn, const struct ble_gatt_error *err,
                        const struct ble_gatt_dsc *dsc, void *arg) {
     (void)arg;
     (void)chr_val_handle;
-    if (conn != s_conn) return 0;
-    if (err && err->status == BLE_HS_EDONE) {
-        finish_link();
+    if (link_gone(conn, err)) return 1;
+    if (err->status == 0) {
+        // The first 0x2902 in the range is the notify characteristic's CCCD.
+        uint16_t uuid = cc_uuid16(&dsc->uuid);
+        CC_TRACE("dsc %u %04x", dsc->handle, uuid);
+        if (!s_cccd_h && uuid == 0x2902) {
+            s_cccd_h = dsc->handle;
+        }
         return 0;
     }
-    if (err) {
-        fail_link("DESC ERR");
-        return 0;
+    if (err->status == BLE_HS_ETIMEOUT) {
+        return fail_link("DSC TIMEOUT");
     }
-    if (dsc && dsc->uuid.u.type == BLE_UUID_TYPE_16 &&
-        dsc->uuid.u16.value == 0x2902) {
-        s_cccd_h = dsc->handle;
+    // A CCCD found before a trailing error is still usable.
+    if (err->status != BLE_HS_EDONE) {
+        CC_TRACE("descriptor discovery status=%d", err->status);
     }
+    descriptors_done();
     return 0;
 }
 
 static int on_chr_disc(uint16_t conn, const struct ble_gatt_error *err,
                        const struct ble_gatt_chr *chr, void *arg) {
     (void)arg;
-    if (conn != s_conn) return 0;
-    if (err && err->status == BLE_HS_EDONE) {
-        if (!s_write_h) {
-            fail_link("NO WRITE CHR");
-            return 0;
+    if (link_gone(conn, err)) return 1;
+    if (err->status == BLE_HS_ETIMEOUT) {
+        return fail_link("CHR TIMEOUT");
+    }
+    if (err->status == 0) {
+        CC_TRACE("chr handle=%u props=0x%02x", chr->val_handle,
+                 chr->properties);
+        if (!s_write_h &&
+            (chr->properties &
+             (BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP))) {
+            s_write_h = chr->val_handle;
+            s_write_no_rsp =
+                (chr->properties & BLE_GATT_CHR_F_WRITE_NO_RSP) &&
+                !(chr->properties & BLE_GATT_CHR_F_WRITE);
         }
-        if (s_notify_h) {
-            // CCCD lives between the notify value handle and the service end.
-            uint16_t start = (uint16_t)(s_notify_h + 1);
-            ble_gattc_disc_all_dscs(s_conn, start, s_svc_end, on_dsc_disc,
-                                    NULL);
-        } else {
-            finish_link();
+        if (!s_notify_h &&
+            (chr->properties &
+             (BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_INDICATE))) {
+            s_notify_h = chr->val_handle;
+        } else if (s_notify_h && !s_dsc_end) {
+            // Records arrive in ascending order: the declaration after the
+            // notify value closes its definition.
+            s_dsc_end = (uint16_t)(chr->def_handle - 1);
         }
         return 0;
     }
-    if (err || !chr) {
-        fail_link("CHR ERR");
+    // A write characteristic seen before a trailing error is still usable.
+    if (err->status != BLE_HS_EDONE) {
+        CC_TRACE("characteristic discovery status=%d", err->status);
+    }
+    if (!s_write_h) {
+        return fail_link(err->status == BLE_HS_EDONE ? "NO WRITE CHR"
+                                                     : "CHR ERR");
+    }
+    if (!s_notify_h) {
+        finish_link();
         return 0;
     }
-    if (!s_write_h &&
-        (chr->properties & (BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP))) {
-        s_write_h = chr->val_handle;
-        s_write_no_rsp = (chr->properties & BLE_GATT_CHR_F_WRITE_NO_RSP) &&
-                         !(chr->properties & BLE_GATT_CHR_F_WRITE);
+    if (!s_dsc_end) s_dsc_end = s_svc_end;   // last characteristic of the service
+    if (s_dsc_end == s_notify_h) {
+        descriptors_done();   // no handle between the value and the next declaration
+        return 0;
     }
-    if (!s_notify_h &&
-        (chr->properties & (BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_INDICATE))) {
-        s_notify_h = chr->val_handle;
+    // start_handle is the characteristic VALUE handle: NimBLE itself asks
+    // for value + 1 .. end.
+    int rc = ble_gattc_disc_all_dscs(s_conn, s_notify_h, s_dsc_end,
+                                     on_dsc_disc, NULL);
+    if (rc != 0) {
+        // No procedure was started, so neither a callback nor the NimBLE
+        // unresponsive timeout will follow.
+        ESP_LOGW(TAG, "descriptor discovery rc=%d", rc);
+        descriptors_done();
     }
     return 0;
 }
@@ -191,26 +317,57 @@ static int on_chr_disc(uint16_t conn, const struct ble_gatt_error *err,
 static int on_svc_disc(uint16_t conn, const struct ble_gatt_error *err,
                        const struct ble_gatt_svc *svc, void *arg) {
     (void)arg;
-    if (conn != s_conn) return 0;
-    if (err && err->status == BLE_HS_EDONE) {
-        if (s_svc_found) {
-            ble_gattc_disc_all_chrs(s_conn, s_svc_start, s_svc_end,
-                                    on_chr_disc, NULL);
-        } else if (++s_svc_idx < CC_SVC_CAND_COUNT) {
-            ble_gattc_disc_svc_by_uuid(s_conn, CC_SVC_CANDIDATES[s_svc_idx],
-                                       on_svc_disc, NULL);
+    if (link_gone(conn, err)) return 1;
+    if (err->status == BLE_HS_ETIMEOUT) {
+        // The peer never answered; NimBLE drops the connection itself right
+        // after this callback.
+        return fail_link("SVC TIMEOUT");
+    }
+    if (err->status == 0) {
+        uint16_t uuid = cc_uuid16(&svc->uuid);
+        uint8_t pri = 0;
+        while (pri < CC_SVC_CAND_COUNT) {
+            const cc_svc_cand_t *c = &CC_SVC_CANDIDATES[pri];
+            if (ble_uuid_cmp(&svc->uuid.u, c->uuid) == 0 ||
+                (c->alias && c->alias == uuid)) {
+                break;
+            }
+            pri++;
+        }
+        char name[6];
+        if (pri < CC_SVC_CAND_COUNT) {
+            strlcpy(name, CC_SVC_CANDIDATES[pri].name, sizeof(name));
+        } else if (uuid) {
+            snprintf(name, sizeof(name), "%04x", uuid);
         } else {
-            fail_link("NO UART SVC");
+            strlcpy(name, "other", sizeof(name));
+        }
+        CC_TRACE("svc %u..%u %s", svc->start_handle, svc->end_handle, name);
+        if (pri < CC_SVC_CAND_COUNT && !(s_svc_found && s_svc_pri <= pri)) {
+            // a better one already won
+            s_svc_found = true;
+            s_svc_pri = pri;
+            s_svc_start = svc->start_handle;
+            s_svc_end = svc->end_handle;
         }
         return 0;
     }
-    if (err || !svc) {
-        fail_link("SVC ERR");
-        return 0;
+    // Some adapters answer the follow-up request with an error or with
+    // records out of order; a service already matched is still usable.
+    if (err->status != BLE_HS_EDONE) {
+        CC_TRACE("service discovery status=%d", err->status);
     }
-    s_svc_found = true;
-    s_svc_start = svc->start_handle;
-    s_svc_end = svc->end_handle;
+    if (!s_svc_found) {
+        return fail_link(err->status == BLE_HS_EDONE ? "NO UART SVC"
+                                                     : "SVC ERR");
+    }
+    CC_TRACE("svc %s %u..%u", CC_SVC_CANDIDATES[s_svc_pri].name,
+             s_svc_start, s_svc_end);
+    if (ble_gattc_disc_all_chrs(s_conn, s_svc_start, s_svc_end, on_chr_disc,
+                                NULL) != 0) {
+        // No procedure was started, so nothing else will report this link.
+        return fail_link("CHR ERR");
+    }
     return 0;
 }
 
@@ -251,6 +408,7 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
             return 0;
         }
         if (f.name_len == 0) return 0;   // unnamed: unusable row
+        CC_TRACE("disc %.*s rssi=%d", f.name_len, f.name, event->disc.rssi);
         devs_upsert(&event->disc.addr, (const char *)f.name, f.name_len,
                     event->disc.rssi);
         post(CC_BLE_EV_SCAN, NULL);
@@ -262,17 +420,23 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         return 0;
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status != 0) {
+            CC_TRACE("connect status=%d", event->connect.status);
+            s_connected = false;
             post(CC_BLE_EV_CLOSED, "CONN FAIL");
             return 0;
         }
         s_conn = event->connect.conn_handle;
         s_connected = true;
         ble_gattc_exchange_mtu(s_conn, NULL, NULL);
-        ble_gattc_disc_svc_by_uuid(s_conn, CC_SVC_CANDIDATES[0],
-                                   on_svc_disc, NULL);
+        if (ble_gattc_disc_all_svcs(s_conn, on_svc_disc, NULL) != 0) {
+            fail_link("SVC ERR");   // nothing else will report this link
+        }
         return 0;
     case BLE_GAP_EVENT_MTU:
-        if (event->mtu.conn_handle == s_conn) s_mtu = event->mtu.value;
+        if (event->mtu.conn_handle == s_conn) {
+            s_mtu = event->mtu.value;
+            CC_TRACE("mtu=%u", s_mtu);
+        }
         return 0;
     case BLE_GAP_EVENT_NOTIFY_RX: {
         if (event->notify_rx.conn_handle != s_conn) return 0;
@@ -297,8 +461,12 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
     }
     case BLE_GAP_EVENT_DISCONNECT:
         if (!s_connected) return 0;
+        CC_TRACE("disconnect reason=%d", event->disconnect.reason);
         link_reset();
-        post(CC_BLE_EV_CLOSED, "LINK LOST");
+        post(CC_BLE_EV_CLOSED,
+             event->disconnect.reason == BLE_ERR_REM_USER_CONN_TERM
+                 ? "UNLINKED"
+                 : "LINK LOST");
         return 0;
     default:
         return 0;
@@ -412,37 +580,52 @@ void cc_ble_connect(uint8_t idx) {
     if (ble_gap_connect(s_own_addr_type, &addr, CC_CONN_TIMEOUT_MS, &cp,
                         gap_event, NULL) != 0) {
         post(CC_BLE_EV_CLOSED, "CONN FAIL");
+        return;
     }
+    // Holds until CONNECT reports success, failure or timeout.
+    s_connected = true;
 }
 
 bool cc_ble_ready(void) {
     return s_link_ready;
 }
 
-void cc_ble_disconnect(void) {
-    if (s_connected && s_conn) {
-        ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
-    }
+bool cc_ble_disconnect(void) {
+    if (!s_connected || !s_conn) return false;
+    ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
 // Send pump: one queued command index expands to its lines, paced
 // ---------------------------------------------------------------------------
 
+static int write_chunk(const uint8_t *data, uint16_t len) {
+    if (s_write_no_rsp) {
+        return ble_gattc_write_no_rsp_flat(s_conn, s_write_h, data, len);
+    }
+    return ble_gattc_write_flat(s_conn, s_write_h, data, len, on_line_write,
+                                NULL);
+}
+
 static void send_one_line(const char *line) {
     char buf[CC_CMD_LINE_MAX + 3];
     int n = snprintf(buf, sizeof(buf), "%s\r\n", line);
     if (n <= 0) return;
-    if (n > (int)sizeof(buf)) n = (int)sizeof(buf);
-    int rc;
-    if (s_write_no_rsp) {
-        rc = ble_gattc_write_no_rsp_flat(s_conn, s_write_h, buf,
-                                         (uint16_t)n);
-    } else {
-        rc = ble_gattc_write_flat(s_conn, s_write_h, buf, (uint16_t)n,
-                                  NULL, NULL);
+    if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+    CC_TRACE("tx %u: %s", s_write_h, line);
+    uint16_t sizes[CC_TX_CHUNKS_MAX];
+    uint16_t off = 0;
+    uint8_t chunks = cc_cmd_tx_plan(s_mtu, (uint16_t)n, sizes,
+                                    CC_TX_CHUNKS_MAX);
+    for (uint8_t i = 0; i < chunks; i++) {
+        int rc = write_chunk((const uint8_t *)buf + off, sizes[i]);
+        if (rc != 0) {
+            ESP_LOGW(TAG, "write rc=%d off=%u", rc, off);
+            break;
+        }
+        off = (uint16_t)(off + sizes[i]);
     }
-    if (rc != 0) ESP_LOGW(TAG, "write rc=%d", rc);
 }
 
 void send_task_entry(void *arg) {

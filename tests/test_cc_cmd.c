@@ -71,6 +71,37 @@ int main(void)
     assert(cc_cmd_line_count(200) == 0);
     assert(cc_cmd_line(200, 0)[0] == '\0');
 
+    // NimBLE truncates a PDU beyond the ATT MTU: a line is split, never cut
+    assert(cc_cmd_tx_chunk(0) == 20 && cc_cmd_tx_chunk(23) == 20);
+    assert(cc_cmd_tx_chunk(24) == 21 && cc_cmd_tx_chunk(256) == 253);
+    uint16_t sizes[CC_TX_CHUNKS_MAX];
+    assert(cc_cmd_tx_plan(23, 0, sizes, CC_TX_CHUNKS_MAX) == 0);
+    assert(cc_cmd_tx_plan(23, 2, sizes, CC_TX_CHUNKS_MAX) == 1 &&
+           sizes[0] == 2);
+    assert(cc_cmd_tx_plan(23, 20, sizes, CC_TX_CHUNKS_MAX) == 1 &&
+           sizes[0] == 20);
+    assert(cc_cmd_tx_plan(23, 21, sizes, CC_TX_CHUNKS_MAX) == 2 &&
+           sizes[0] == 20 && sizes[1] == 1);
+    assert(cc_cmd_tx_plan(23, 28, sizes, CC_TX_CHUNKS_MAX) == 2 &&
+           sizes[0] == 20 && sizes[1] == 8);
+    assert(cc_cmd_tx_plan(31, 28, sizes, CC_TX_CHUNKS_MAX) == 1 &&
+           sizes[0] == 28);
+    assert(cc_cmd_tx_plan(256, 34, sizes, CC_TX_CHUNKS_MAX) == 1 &&
+           sizes[0] == 34);
+    for (uint8_t i = 0; i < CC_CMD_COUNT; i++) {
+        for (uint16_t j = 0; j < cc_cmd_line_count(i); j++) {
+            uint16_t len = (uint16_t)(zlen(cc_cmd_line(i, j)) + 2);
+            uint16_t sent = 0;
+            uint8_t n = cc_cmd_tx_plan(23, len, sizes, CC_TX_CHUNKS_MAX);
+            assert(n >= 1 && n <= CC_TX_CHUNKS_MAX);
+            for (uint8_t k = 0; k < n; k++) {
+                assert(sizes[k] >= 1 && sizes[k] <= CC_TX_CHUNK_MIN);
+                sent = (uint16_t)(sent + sizes[k]);
+            }
+            assert(sent == len);
+        }
+    }
+
     printf("cc_cmd: table ok (%u entries)\n", CC_CMD_COUNT);
     return 0;
 }
