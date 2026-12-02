@@ -159,7 +159,16 @@ void app_main(void) {
             bsp_button_read_mv() >= BSP_BTN_MV_RELEASED_MIN);
     }
 
+    // The LVGL task is already refreshing, and every label passes through a
+    // text == NULL window inside lv_label_set_text; a layout update landing
+    // in that window spins forever in LV_ASSERT_NULL. Build the first screen
+    // under the lock like every later mutation.
+    if (!bsp_lvgl_lock(5000)) {
+        ESP_LOGE(TAG, "LVGL lock timeout; cannot build the first screen");
+        return;
+    }
     cc_ui_init();
+    bsp_lvgl_unlock();
 
     // NVS before the BLE controller bring-up (radio calibration data).
     esp_err_t nvs = nvs_flash_init();
