@@ -319,7 +319,12 @@ static void refresh_view(void) {
         lv_label_set_text(s_view_rows[i], i < shown ? line : "");
         if (end) line = end + 1;
     }
-    lv_label_set_text_fmt(s_view_sub, "%u LINES", lines);
+    uint16_t lost = cc_ble_rx_dropped();
+    if (lost) {
+        lv_label_set_text_fmt(s_view_sub, "%u LINES - %u LOST", lines, lost);
+    } else {
+        lv_label_set_text_fmt(s_view_sub, "%u LINES", lines);
+    }
 }
 
 static void enter_view(void) {
@@ -452,6 +457,12 @@ void cc_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
 
 void cc_ui_handle_ble(const cc_ble_ev_t *ev) {
     if (!s_scr) return;   // events may precede cc_ui_init
+    // Output arriving or a send finishing counts as activity: reading a
+    // streaming reply must not go dark.
+    if (ev->kind == CC_BLE_EV_RX || ev->kind == CC_BLE_EV_SENT ||
+        ev->kind == CC_BLE_EV_LINKED) {
+        wake();
+    }
     switch (ev->kind) {
     case CC_BLE_EV_SCAN:
         s_scanning = ev->scanning;

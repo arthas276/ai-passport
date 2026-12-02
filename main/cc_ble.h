@@ -55,6 +55,8 @@ void cc_ble_connect(uint8_t idx);
 
 // Link state and outgoing traffic.
 bool cc_ble_ready(void);
+// Response chunks a full event queue dropped (0 while nothing was lost).
+uint16_t cc_ble_rx_dropped(void);
 void cc_ble_send(uint8_t cmd_idx);   // queues one command (or macro batch)
 // Returns false when there is no connection to end: no CLOSED event follows.
 bool cc_ble_disconnect(void);

@@ -61,7 +61,9 @@ static void input_task(void *arg) {
     app_event_t e;
     for (;;) {
         if (xQueueReceive(s_app_q, &e, portMAX_DELAY) != pdTRUE) continue;
-        if (!bsp_lvgl_lock(500)) continue;
+        while (!bsp_lvgl_lock(500)) {
+            // keep waiting: a dequeued event is never dropped
+        }
         switch (e.kind) {
         case APP_EV_KEY:   cc_ui_handle_key(e.btn, e.ev); break;
         case APP_EV_BLE:   cc_ui_handle_ble(&e.ble); break;
@@ -75,14 +77,16 @@ static void input_task(void *arg) {
     }
 }
 
-// Pump BLE engine events into the app queue (NimBLE host task side).
+// Pump BLE engine events into the app queue on its own task. It waits rather
+// than drops, so backpressure lands on the response chunks cc_ble posts
+// without waiting, where the loss is counted.
 static void ble_bridge_task(void *arg) {
     (void)arg;
     cc_ble_ev_t ev;
     for (;;) {
         if (xQueueReceive((QueueHandle_t)arg, &ev, portMAX_DELAY) == pdTRUE) {
             app_event_t e = { .kind = APP_EV_BLE, .ble = ev };
-            xQueueSend(s_app_q, &e, pdMS_TO_TICKS(100));
+            xQueueSend(s_app_q, &e, portMAX_DELAY);
         }
     }
 }
@@ -135,8 +139,9 @@ void app_main(void) {
     }
     bsp_display_backlight(100);
 
-    s_app_q = xQueueCreate(16, sizeof(app_event_t));
-    s_ble_q = xQueueCreate(16, sizeof(cc_ble_ev_t));
+    // 32 items each: room for a burst of 96-byte response chunks.
+    s_app_q = xQueueCreate(32, sizeof(app_event_t));
+    s_ble_q = xQueueCreate(32, sizeof(cc_ble_ev_t));
     if (!s_app_q || !s_ble_q) {
         ESP_LOGE(TAG, "queue alloc failed");
         return;

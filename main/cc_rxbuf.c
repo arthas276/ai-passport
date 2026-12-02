@@ -1,7 +1,9 @@
 // cc_rxbuf.c - console response normalizer + line ring. PURE C.
 //
-// The open (unfinished) line's column lives in the struct so a line split
-// across separate notifications still wraps at exactly CC_RX_COLS.
+// The open (unfinished) line's column and the escape-filter state live in
+// the struct so a line split across separate notifications still wraps at
+// exactly CC_RX_COLS and an escape sequence is stripped wherever the split
+// falls.
 #include "cc_rxbuf.h"
 
 static void drop_oldest(cc_rxbuf_t *b) {
@@ -35,24 +37,24 @@ void cc_rx_reset(cc_rxbuf_t *b) {
     b->len = 0;
     b->line_count = 0;
     b->open_col = 0;
+    b->ansi = 0;
     b->line_start[0] = 0;
     b->data[0] = '\0';
 }
 
 void cc_rx_append(cc_rxbuf_t *b, const uint8_t *bytes, size_t n) {
-    uint8_t ansi = 0;   // 0 none / 1 ESC seen / 2 CSI introducer seen
     for (size_t i = 0; i < n; i++) {
         uint8_t c = bytes[i];
-        if (ansi == 1) {
-            ansi = (c == '[' || c == ']') ? 2 : 0;
+        if (b->ansi == 1) {
+            b->ansi = (c == '[' || c == ']') ? 2 : 0;
             continue;
         }
-        if (ansi == 2) {
-            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) ansi = 0;
+        if (b->ansi == 2) {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) b->ansi = 0;
             continue;
         }
         if (c == 0x1b) {
-            ansi = 1;
+            b->ansi = 1;
             continue;
         }
         if (c == '\r') continue;

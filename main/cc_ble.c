@@ -88,8 +88,10 @@ static uint16_t s_write_h;
 static bool s_write_no_rsp;
 static uint16_t s_notify_h;
 static uint16_t s_dsc_end;   // last handle of the notify characteristic's definition
+static bool s_notify_ind;    // it only indicates: its CCCD needs 0x0002
 static uint16_t s_cccd_h;
 static volatile bool s_link_ready;
+static volatile uint16_t s_rx_dropped;   // response chunks a full queue made us drop
 
 static QueueHandle_t s_send_q;
 static void send_task_entry(void *arg);
@@ -117,7 +119,9 @@ static void link_reset(void) {
     s_write_no_rsp = false;
     s_notify_h = 0;
     s_dsc_end = 0;
+    s_notify_ind = false;
     s_cccd_h = 0;
+    s_rx_dropped = 0;
 }
 
 // NimBLE hands every GATT callback the same non-NULL error object: status 0
@@ -183,7 +187,8 @@ static void finish_link(void) {
     CC_TRACE("linked mtu=%u write=%u no_rsp=%u notify=%u cccd=%u", s_mtu,
              s_write_h, s_write_no_rsp, s_notify_h, s_cccd_h);
     if (s_notify_h && s_cccd_h) {
-        static const uint16_t enable = 0x0001;
+        // 0x0001 enables notifications, 0x0002 indications.
+        const uint16_t enable = s_notify_ind ? 0x0002 : 0x0001;
         int rc = ble_gattc_write_flat(s_conn, s_cccd_h, &enable,
                                       sizeof(enable), on_cccd_write, NULL);
         if (rc != 0) ESP_LOGW(TAG, "cccd write rc=%d", rc);
@@ -277,6 +282,7 @@ static int on_chr_disc(uint16_t conn, const struct ble_gatt_error *err,
             (chr->properties &
              (BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_INDICATE))) {
             s_notify_h = chr->val_handle;
+            s_notify_ind = !(chr->properties & BLE_GATT_CHR_F_NOTIFY);
         } else if (s_notify_h && !s_dsc_end) {
             // Records arrive in ascending order: the declaration after the
             // notify value closes its definition.
@@ -452,7 +458,9 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
                                     : left;
                 cc_ble_ev_t ev = { .kind = CC_BLE_EV_RX, .len = take };
                 memcpy(ev.data, p, take);
-                xQueueSend(s_app_q, &ev, 0);
+                // Never block the host task: a chunk the queue cannot take
+                // is dropped here and reported on the OUTPUT screen.
+                if (xQueueSend(s_app_q, &ev, 0) != pdTRUE) s_rx_dropped++;
                 p += take;
                 left = (uint16_t)(left - take);
             }
@@ -533,7 +541,9 @@ uint8_t cc_ble_scan_snapshot(cc_ble_dev_t *out, uint8_t max) {
 }
 
 void cc_ble_scan_start(uint16_t duration_ms) {
-    if (s_connected || s_link_ready) return;
+    // A rescan while the window is open would clear the list without
+    // restarting anything: the adapter refuses a second discovery.
+    if (s_scanning || s_connected || s_link_ready) return;
     struct ble_gap_disc_params p = {
         .itvl = 0, .window = 0, .filter_policy = 0,
         .limited = 0, .passive = 0, .filter_duplicates = 1,
@@ -588,6 +598,11 @@ void cc_ble_connect(uint8_t idx) {
 
 bool cc_ble_ready(void) {
     return s_link_ready;
+}
+
+// Response chunks dropped because the event queue was full.
+uint16_t cc_ble_rx_dropped(void) {
+    return s_rx_dropped;
 }
 
 bool cc_ble_disconnect(void) {

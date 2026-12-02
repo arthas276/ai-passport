@@ -21,6 +21,8 @@ typedef struct {
     uint16_t line_start[CC_RX_LINES_MAX + 1];  // [i] = offset of line i
     uint16_t line_count;                  // closed lines so far
     uint16_t open_col;                    // column of the unfinished line
+    uint8_t ansi;                         // escape filter: 0 none / 1 ESC
+                                          // seen / 2 CSI introducer seen
 } cc_rxbuf_t;
 
 void cc_rx_reset(cc_rxbuf_t *b);

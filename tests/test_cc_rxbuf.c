@@ -54,6 +54,21 @@ int main(void)
     cc_rx_window(&b, 0, 1, out, sizeof(out));
     assert(strcmp(out, "abc") == 0);
 
+    // Escape state must survive an append boundary: a notification may split
+    // an escape sequence anywhere.
+    const char *colored = "\x1b[31mRED\x1b[0m ok\n";
+    for (size_t cut = 1; cut < strlen(colored); cut++) {
+        cc_rx_reset(&b);
+        cc_rx_append(&b, (const uint8_t *)colored, cut);
+        cc_rx_append(&b, (const uint8_t *)colored + cut,
+                     strlen(colored) - cut);
+        cc_rx_window(&b, 0, 1, out, sizeof(out));
+        if (strcmp(out, "RED ok") != 0) {
+            fprintf(stderr, "split at %zu leaked: [%s]\n", cut, out);
+        }
+        assert(strcmp(out, "RED ok") == 0);
+    }
+
     // window clamping: first past the end shows the tail
     cc_rx_reset(&b);
     for (int i = 0; i < 50; i++) {
