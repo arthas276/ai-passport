@@ -16,11 +16,15 @@
 esp_err_t otp_ble_start(void);
 esp_err_t otp_ble_stop(void);
 
-/* True once a central has subscribed and can receive notifications. */
+/* True while a central is connected (connection handle valid). Subscription
+ * is not tracked; a freshly connected peer may not yet receive notifications. */
 bool otp_ble_ready(void);
 
 /* Non-blocking: pop one completed console line received over BLE. */
 bool otp_ble_pop_line(char *buf, size_t cap);
 
-/* Notify one reply line to the connected phone; no-op when not ready. */
-void otp_ble_reply(const char *text);
+/* Notify one reply line to the connected phone; no-op when not ready.
+ * Returns true only when every chunk was delivered; on failure the receiver
+ * is left an incomplete line (a best-effort newline is appended) rather than
+ * a line glued to the next reply. */
+bool otp_ble_reply(const char *text);

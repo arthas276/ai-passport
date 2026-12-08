@@ -10,6 +10,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "host/ble_att.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
@@ -186,6 +187,7 @@ static const struct ble_gatt_svc_def s_svcs[] = {
 static void on_reset(int reason)
 {
     ESP_LOGE(TAG, "host reset: %d", reason);
+    s_conn_handle = -1; /* 主机复位后句柄已失效,继续使用会指向不存在的连接 */
 }
 
 static void on_sync(void)
@@ -308,11 +310,42 @@ bool otp_ble_pop_line(char *buf, size_t cap)
     return xQueueReceive(s_line_q, buf, 0) == pdTRUE;
 }
 
-void otp_ble_reply(const char *text)
+bool otp_ble_reply(const char *text)
 {
-    if (!otp_ble_ready()) return;
+    /* 连接已失效时立即放弃:后续通知与重试都没有意义。 */
+    if (!otp_ble_ready()) return false;
+    /* 一条通知最多携带 MTU-3 字节；MTU 尚未协商完成时按默认 23 算。
+     * 超长应答（逐行 LIST/EXPORT）拆成连续多条等长通知发送，USB 路径不受影响。
+     * 单条通知失败（mbuf 不足或协议栈忙）延时 10 毫秒重试，最多 5 次；期间
+     * 连接失效就不再重试。仍失败就放弃本段剩余内容，并补发一个换行（最多
+     * 3 次、每次间隔 10 毫秒），让接收端拿到一条不完整的行，而不是把下一条
+     * 应答拼进残行（EXPORT 行被拼接会把密钥读错）。 */
+    uint16_t mtu = ble_att_mtu(s_conn_handle);
+    if (mtu < 23u) mtu = 23u;
+    size_t chunk_max = (size_t)mtu - 3u;
     size_t len = strlen(text);
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(text, len);
-    if (!om) return;
-    (void)ble_gatts_notify_custom(s_conn_handle, s_tx_handle, om);
+    size_t off = 0;
+    while (off < len) {
+        size_t n = len - off;
+        if (n > chunk_max) n = chunk_max;
+        bool sent = false;
+        for (unsigned attempt = 0u; attempt <= 5u && !sent; ++attempt) {
+            if (!otp_ble_ready()) break; /* 发送途中断开:不再重试 */
+            if (attempt > 0u) vTaskDelay(pdMS_TO_TICKS(10));
+            struct os_mbuf *om = ble_hs_mbuf_from_flat(text + off, n);
+            if (!om) continue;   /* ble_gatts_notify_custom 会接管并释放 om */
+            sent = ble_gatts_notify_custom(s_conn_handle, s_tx_handle, om) == 0;
+        }
+        if (!sent) {
+            for (unsigned attempt = 0u; attempt < 3u; ++attempt) {
+                if (!otp_ble_ready()) break;
+                struct os_mbuf *om = ble_hs_mbuf_from_flat("\n", 1u);
+                if (om && ble_gatts_notify_custom(s_conn_handle, s_tx_handle, om) == 0) break;
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+            return false;
+        }
+        off += n;
+    }
+    return true;
 }

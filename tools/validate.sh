@@ -100,6 +100,16 @@ run_static_checks() {
         -o "${test_dir}/test_otp_link"
     "${test_dir}/test_otp_link"
 
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_otp_store_codec.c main/otp_store_codec.c main/otp_core.c \
+        -o "${test_dir}/test_otp_store_codec"
+    "${test_dir}/test_otp_store_codec"
+
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_otp_view.c main/otp_view.c \
+        -o "${test_dir}/test_otp_view"
+    "${test_dir}/test_otp_view"
+
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Icomponents/bsp/src \
         tests/test_bsp_display_rounding.c components/bsp/src/bsp_display_rounding.c \
         -o "${test_dir}/test_bsp_display_rounding"
@@ -141,6 +151,7 @@ run_static_checks() {
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_archive_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_install_passport_skills.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_otp_tool.py
     rm -rf "${test_dir}"
     echo "Host tests: PASS"
     if [[ "${actionlint_skipped}" == 1 ]]; then
