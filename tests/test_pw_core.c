@@ -164,6 +164,69 @@ static void test_seed_hex(void) {
     expect(strlen(hex) == 32u, "seed hex is 32 chars");
 }
 
+/* B9:站点名称规范化(去首尾空格、连续空格折叠为一个;全空格保持原样)。
+ * 表驱动钉住精确语义;折叠后重名的两个名字各自保留,不删改。
+ * "ABCD  EFG"(9 字符)是构造出来的边界用例:合法数据(打字轮、联机解析)
+ * 不会超过 8 字符,这里只是验证函数对超长输入本身不越界读。缓冲因此加大
+ * 一字节放下终止符。 */
+static void test_site_name_normalize(void) {
+    static const struct {
+        const char *in;
+        const char *want;
+        bool changed;
+    } cases[] = {
+        {"AB", "AB", false},               /* 无改动 */
+        {" AB", "AB", true},               /* 首空格 */
+        {"AB ", "AB", true},               /* 尾空格 */
+        {"  AB  ", "AB", true},            /* 首尾空格一起去 */
+        {"A  B", "A B", true},             /* 连续空格折叠为一个 */
+        {"A   B", "A B", true},            /* 三个也折叠为一个 */
+        {" ", " ", false},                 /* 全空格(1 个):保持原样 */
+        {"        ", "        ", false},   /* 全空格(8 个):保持原样 */
+        {"ABCD EFG", "ABCD EFG", false},   /* 恰好 8 字符含空格,无改动 */
+        {"ABCD  EFG", "ABCD EFG", true},   /* 超过 8 字符的构造边界,折叠后 8 */
+        {"", "", false},                   /* 空名:无改动 */
+    };
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char name[PW_NAME_MAX + 2u];  /* +1:构造边界用例也放得下终止符 */
+        memset(name, 0, sizeof(name));
+        memcpy(name, cases[i].in, strlen(cases[i].in));
+        bool changed = pw_site_name_normalize(name);
+        expect(changed == cases[i].changed && strcmp(name, cases[i].want) == 0,
+               "normalize table case matches its pinned semantics");
+    }
+    // 折叠后重名的两个名字都保留:各自规范化为 "A B",谁也不被删改
+    char a[PW_NAME_MAX + 1u];
+    char b[PW_NAME_MAX + 1u];
+    memset(a, 0, sizeof(a));
+    memset(b, 0, sizeof(b));
+    memcpy(a, "A B", 3u);
+    memcpy(b, "A  B", 4u);
+    expect(!pw_site_name_normalize(a), "'A B' is already normalized");
+    expect(pw_site_name_normalize(b), "'A  B' folds to 'A B'");
+    expect(strcmp(a, "A B") == 0 && strcmp(b, "A B") == 0,
+           "both names end up 'A B' and are both kept");
+
+    // N7:规范化缩短名字后,NUL 之后直到缓冲末尾的所有字节都清零
+    // (pw_site_t 整条记录落盘,尾部不得残留)。缓冲先填非零、输入自带终止符
+    // (合法输入),于是 NUL 之后的 'X' 只能是函数清掉的——旧字节绝不是恰好为 0。
+    char name[PW_NAME_MAX + 1u];
+    memset(name, 'X', sizeof(name));
+    memcpy(name, "A  B", 5u);  // 含终止符:'X' 只留在输入 NUL 之后
+    expect(pw_site_name_normalize(name), "'A  B' changes");
+    expect(name[3] == '\0', "folded name is NUL-terminated at index 3");
+    for (uint32_t i = 4u; i < PW_NAME_MAX + 1u; i++) {
+        expect(name[i] == '\0', "bytes after the NUL are zeroed (fold case)");
+    }
+    memset(name, 'X', sizeof(name));
+    memcpy(name, " AB", 4u);
+    expect(pw_site_name_normalize(name), "' AB' changes");
+    expect(strcmp(name, "AB") == 0, "' AB' trims to 'AB'");
+    for (uint32_t i = 3u; i < PW_NAME_MAX + 1u; i++) {
+        expect(name[i] == '\0', "bytes after the NUL are zeroed (trim case)");
+    }
+}
+
 static void test_site_valid(void) {
     pw_site_t site;
     memset(&site, 0, sizeof(site));
@@ -463,6 +526,7 @@ int main(void) {
     test_seed_from_hex();
     test_hex_wheel();
     test_migrate_v1();
+    test_site_name_normalize();
     test_site_valid();
     test_name_input();
     test_power();

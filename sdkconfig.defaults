@@ -45,4 +45,9 @@ CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
 CONFIG_BT_NIMBLE_HOST_BASED_PRIVACY=n
-CONFIG_BT_NIMBLE_NVS_PERSIST=n
+# 配对(Just Works)由中心端发起:未加密链路上的订阅/写入被拒后,系统自己补
+# 一次配对,设备不主动发起。配对结果存进 NVS(nimble_bond 命名空间),重启后
+# 仍认得配对过的手机或电脑;存满 MAX_BONDS(默认 3)时淘汰最旧的一条。
+# 日志级别保持默认的 INFO,不要调高——协议栈的 DEBUG 日志会打印配对密钥(LTK/IRK)。
+CONFIG_BT_NIMBLE_NVS_PERSIST=y
+CONFIG_BT_NIMBLE_MAX_BONDS=3

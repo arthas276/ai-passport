@@ -1,7 +1,7 @@
 // tools/pwcard/gen_assets.mjs - deterministic asset generator for the password
 // card prototype: 22px WenKai UI subset (from pwcard_strings.h literal set,
 // audited - a missing glyph fails the run) and the fixed demo card derived
-// from a 128-bit demo seed via xoshiro128** over a 54-char unambiguous
+// from a 128-bit demo seed via xoshiro128** over a 55-char unambiguous
 // alphabet. Requires node >= 18 plus lv_font_conv 1.5.x (--lvfc path to
 // lv_font_conv.js). Symbols are passed via this node process, never cmd.exe.
 import { spawnSync } from "node:child_process";
@@ -20,9 +20,13 @@ const lvfc = flag("--lvfc") || "D:/claude/idiom-staging/node_modules/lv_font_con
 // chips, battery) must be seeded explicitly - the glyph audit only covers
 // literal strings, and a missing digit renders as a tofu box on device.
 // Full 0-9: summaries print row numbers and lengths 4-16 ("16位" needs 2).
-const SAMPLES = ["0123456789", "3行C列8位", "1/5", "AJ", "87%"];
-
-// Named UI strings: emitted as readable #define STR_XXX "...".
+// "Q-.": site names (A-Z 0-9 - . space) appear in the link result line
+// ("新增 <名称>"); Q, '-' and '.' are the only such ASCII the macro-name
+// driven charset misses.
+// "abcdef": runtime "%02x" CRC hex (link SEED confirm note line and the
+// SEEDIN status) renders on pw_font_22 labels; lowercase a-f glyphs used to
+// be missing entirely and showed as tofu boxes.
+const SAMPLES = ["0123456789", "3行C列8位", "1/5", "AJ", "87%", "Q-.", "abcdef"];
 const STRINGS = [
   ["STR_APP_NAME", "密码卡"],
   ["STR_SITES_TITLE", "站点"],
@@ -43,6 +47,8 @@ const STRINGS = [
   ["STR_STEP_LEN", "长度"],
   ["STR_STEP_MODE", "模式"],
   ["STR_MODE_PW", "密码"],
+  // U1:向导模式步的说明行文字(大字是行协议模式名 PW/PIN,Montserrat 28)
+  ["STR_MODE_PIN", "PIN 码"],
   ["STR_STEP_NAME", "名称"],
   ["STR_UNIT_LEN", "位"],
   ["STR_SET_TITLE", "设置"],
@@ -70,6 +76,35 @@ const STRINGS = [
   ["STR_HELP_L2", "站点 = 行 + 列 + 长度"],
   ["STR_HELP_L3", "OK 显示 8 秒自动遮"],
   ["STR_BACK_FOOT", "OK 返回"],
+  // v1.3 电脑联机页 + 存储不可用页 + 统一写入失败提示
+  ["STR_LINK_TITLE", "电脑联机"],
+  ["STR_LINK_USB_ON", "USB 已开启"],
+  ["STR_LINK_USB_WAIT", "USB 已开启\n等待指令"],
+  ["STR_LINK_FOOT", "任意键关闭"],
+  ["STR_LINK_BUSY", "联机忙"],
+  ["STR_STORAGE_BODY", "存储不可用"],
+  ["STR_STORAGE_DETAIL", "原数据无法读取"],
+  ["STR_STORAGE_FOOT", "OK 重建存储"],
+  ["STR_REBUILD_FAIL", "重建失败"],
+  ["STR_CONFIRM_WIPE", "站点与卡将被清空"],
+  ["STR_CONFIRM_GONE", "原数据无法恢复"],
+  ["STR_SAVE_FAIL", "保存失败"],
+  // 联机应答原因串(协议文本)与联机页最近一条结果
+  ["STR_ERR_LINE_LONG", "行太长"],
+  ["STR_ERR_UNKNOWN", "未知指令"],
+  ["STR_ERR_SITE_INVALID", "名称或参数非法"],
+  ["STR_ERR_SEED_INVALID", "种子非法"],
+  ["STR_ERR_NO_SITE", "无此站点"],
+  ["STR_ERR_NAME_DUP", "名称重复"],
+  ["STR_ERR_CANCELED", "已取消"],
+  ["STR_RES_ADD", "新增 %s"],
+  ["STR_RES_SET", "已改 %s"],
+  ["STR_RES_DEL", "删除 %s"],
+  ["STR_RES_LIST", "列出 %u 个"],
+  ["STR_RES_EXPORT", "导出 %u 个"],
+  ["STR_RES_CARD", "已输出卡片"],
+  ["STR_RES_SEED_WAIT", "等待设备确认"],
+  ["STR_RES_SEED_OK", "种子已恢复"],
 ];
 const charset = [...new Set(STRINGS.join("") + SAMPLES.join(""))].filter((c) => c !== "\n").join("");
 if (charset.includes('"') || charset.includes("\\")) process.exit(2);
@@ -100,6 +135,27 @@ const fontC = readFileSync(resolve(MAIN, "pw_font_22.c"), "utf8");
 const missing = [...charset].filter((c) => !fontC.includes(`"${c}"`) && c !== " " && !fontC.includes(c));
 if (missing.length) {
   console.error("glyph audit FAILED, missing:", missing.join(" "));
+  process.exit(3);
+}
+
+// B10 审计:运行时格式化的 ASCII 不在任何字面量里,过去全靠 SAMPLES 手工
+// 保住——这里直接审计生成出的字体必须覆盖这些类别,漏一个就失败:
+//   0-9a-f  "%02x" 种子/CRC hex(联机 SEED 确认说明行、SEEDIN 状态行)
+//   0-9     行号/长度/电量/步数等 %u 格式化
+//   A-Z     联机通道站点名(轮盘字符集大写)经 STR_RES_ADD/SET/DEL 上屏
+//   - . 空格  站点名允许的标点与空格
+// 空格无法用注释字面量匹配,与上面的审计一样跳过(font 里以 U+0020 存在)。
+const REQUIRED_ASCII = [
+  "0123456789abcdef",
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  "0123456789",
+  "-. ",
+].join("");
+const missingAscii = [...new Set(REQUIRED_ASCII)].filter(
+  (c) => !fontC.includes(`"${c}"`) && c !== " " && !fontC.includes(c),
+);
+if (missingAscii.length) {
+  console.error("glyph audit FAILED, missing required ASCII:", missingAscii.join(" "));
   process.exit(3);
 }
 

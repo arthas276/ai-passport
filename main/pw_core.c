@@ -151,6 +151,32 @@ bool pw_site_valid(const pw_site_t *site) {
     return nul;
 }
 
+/* D7:单个站点名称规范化——去首尾空格、连续空格折叠为一个。旧版本(v1.2
+ * 打字轮)允许名称以空格开头或含连续空格,而联机 SET/DEL 按规范化名称精确
+ * 匹配,这类旧站点不改名就无法经联机修改或删除。规范化结果为空(原名称全
+ * 是空格)时保持原样;有改动返回 true 并写回 name。 */
+bool pw_site_name_normalize(char name[PW_NAME_MAX + 1u]) {
+    char norm[PW_NAME_MAX + 1u];
+    uint32_t w = 0u;
+    bool pending_space = true;  // 开头的空格直接丢弃
+    for (uint32_t i = 0u; i <= PW_NAME_MAX && name[i] != '\0'; i++) {
+        if (name[i] == ' ') {
+            pending_space = true;
+            continue;
+        }
+        if (pending_space && w > 0u) norm[w++] = ' ';  // 折叠连续空格
+        pending_space = false;
+        norm[w++] = name[i];
+    }
+    norm[w] = '\0';
+    if (w == 0u || strcmp(norm, name) == 0) return false;
+    memcpy(name, norm, w + 1u);
+    /* N7:规范化缩短名字后把 NUL 之后的尾部清零。pw_site_t 整条 13 字节落盘,
+     * 只覆盖 w+1 字节会把缩短前的旧字节留在槽里一起写进闪存(如 "A B\0B\0")。 */
+    memset(name + w + 1u, 0, PW_NAME_MAX - w);
+    return true;
+}
+
 char pw_name_wheel_char(uint32_t idx) {
     if (idx < PW_NAME_CHARS_N) return "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-. "[idx];
     return '\0';

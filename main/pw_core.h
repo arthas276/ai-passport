@@ -84,6 +84,14 @@ typedef struct {
 /* Range + name sanity for records read back from NVS. */
 bool pw_site_valid(const pw_site_t *site);
 
+/* D7/B4 站点名称规范化(纯函数):去首尾空格、内部连续空格折叠为一个。
+ * 结果为空(原名全是空格)时保持原样;有改动返回 true 并写回 name,
+ * 无改动返回 false。向导保存与启动规范化共用这道闸。
+ * 契约:name 指向可写缓冲,容量至少 PW_NAME_MAX + 1 字节。返回 true 时
+ * 写入 NUL 结尾的规范化名称,且 NUL 之后直到缓冲末尾的所有字节都被清零
+ * (pw_site_t 整条记录落盘,尾部不得残留调用方的旧数据)。 */
+bool pw_site_name_normalize(char name[PW_NAME_MAX + 1u]);
+
 /* Name typing wheel: entries 0..PW_NAME_CHARS_N-1 type their character
  * (A-Z, 0-9, '-', '.', space); the last two entries delete and finish.
  * Kept pure so host tests pin the exact typing semantics. */

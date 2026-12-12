@@ -1,0 +1,1160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PWCARD-LINK 电脑联机</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 16px; font: 15px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+         background: #0e1a12; color: #d9f3e0; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: #6ea88a; font-size: 13px; margin-bottom: 14px; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 8px 14px; margin: 4px 6px 4px 0;
+           background: #58a97b; color: #0e1a12; font-weight: 600; }
+  button:disabled { opacity: .4; }
+  button.ghost { background: #234534; color: #d9f3e0; }
+  .row { margin: 10px 0; }
+  input, textarea, select { font: inherit; background: #234534; color: #d9f3e0; border: 1px solid #4a7a60;
+                            border-radius: 8px; padding: 8px; box-sizing: border-box; }
+  input.wide, textarea { width: calc(100% - 18px); }
+  input.narrow, select { width: auto; }
+  textarea { height: 72px; }
+  #log { background: #0a130d; border: 1px solid #4a7a60; border-radius: 8px; padding: 10px;
+         height: 180px; overflow-y: auto; font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; }
+  #state { font-weight: 600; color: #9adfb6; }
+  .hint { font-size: 13px; color: #6ea88a; }
+  /* 配对指引条比普通 hint 醒目（带边框的圆角框，沿用页面的深绿配色）：
+   * Windows 首次点连接与订阅被拒后的指引共用同一条；紧跟在连接按钮那一行
+   * 下面，点「蓝牙连接」后「已配对，继续连接」就出现在按钮正下方 */
+  #pair-hint { color: #d9f3e0; background: #234534; border: 1px solid #4a7a60;
+               border-radius: 8px; padding: 8px 10px; margin: 0 0 10px; }
+  #pair-hint a { display: inline-block; margin-right: 12px; }
+  #export-warn { display: none; margin-bottom: 6px; padding: 8px 10px; border-radius: 8px;
+                 background: #5a3020; color: #ffd9c2; font-weight: 600; }
+  #export-warn.show { display: block; }
+  table#sites { border-collapse: collapse; font-size: 14px; }
+  table#sites th, table#sites td { border: 1px solid #4a7a60; padding: 4px 12px; text-align: center; }
+  table#sites th { color: #6ea88a; font-weight: 600; }
+
+  /* —— 钱包卡（与 tools/pwcard_tool.py card --out 共用同一套结构与内联 CSS）—— */
+  .card { width: 85.6mm; height: 54mm; box-sizing: border-box; background: #fff; color: #000;
+          border: 1px solid #333; border-radius: 3mm; padding: 3mm; display: flex; flex-direction: column; }
+  .card h1 { margin: 0 0 1mm; font-size: 4.2mm; line-height: 1.1; letter-spacing: 1.5mm;
+             font-weight: 700; color: #000; }
+  .card table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .card th, .card td { padding: 0; text-align: center; }
+  .card thead th { font-size: 2.4mm; line-height: 1.3; color: #555; font-weight: 600; }
+  .card tbody th { font-size: 2.4mm; line-height: 1.3; color: #555; font-weight: 600; width: 4mm; }
+  .card td { font-size: 3.4mm; line-height: 1.3; font-weight: 600;
+             font-family: Arial, "Helvetica Neue", Helvetica, sans-serif; }
+  .card .foot { margin-top: 0.8mm; font-size: 2.2mm; line-height: 1.3; color: #333; text-align: right; }
+  #print-area { display: flex; justify-content: center; padding: 16px 0; }
+  #print-area[hidden] { display: none; }
+
+  @page { size: 85.6mm 54mm; margin: 0; }
+  @media print {
+    body { background: #fff; padding: 0; }
+    body > *:not(#print-area) { display: none !important; }
+    /* 只在卡片已生成时显示打印区：没生成卡片时 Ctrl+P 不能打出空白卡纸 */
+    #print-area:not([hidden]) { display: flex !important; padding: 0; }
+  }
+</style>
+</head>
+<body>
+<h1>PWCARD-LINK 电脑联机</h1>
+<div class="sub">设备端先开「电脑联机」页，再点连接。需 Chrome / Edge / Android Chrome；iOS Safari 不支持 Web Bluetooth，请用 nRF Connect。安卓首次连接会自动等待配对，最多 20 秒，如系统弹出配对提示请确认；Windows 无法从网页发起配对，请先在系统蓝牙设置里配对 PWCARD-LINK，再点「已配对，继续连接」。电脑上也可以直接插数据线，点「数据线连接」选择设备的串口，不用配对。设备会记住配对过的手机或电脑，最多 3 台，存满后最早配对的一台被替换。设备只在「电脑联机」页打开时处理指令（页面关闭时到达的输入会在下次打开时被丢弃）。备份与种子不出现在本页打印视图里：卡片上只有 8×10 字符网格。</div>
+
+<div class="row">
+  <button id="btn-connect">蓝牙连接</button>
+  <button id="btn-serial" hidden>数据线连接</button>
+  <span id="bt-hint" class="hint" hidden>蓝牙需先在系统设置里配对</span>
+  <button id="btn-list" disabled>刷新列表</button>
+  <button id="btn-export" class="ghost" disabled>导出备份</button>
+  <button id="btn-card" disabled>打印钱包卡</button>
+  <span id="state">未连接</span>
+</div>
+
+<div id="pair-hint" class="hint" hidden>Windows 无法从网页发起蓝牙配对：请先在系统蓝牙设置里配对 PWCARD-LINK，或改用「数据线连接」。若系统里已配对仍连不上：设备可能已忘记配对（存储重建或刷机后），请在系统蓝牙设置里删除 PWCARD-LINK 后重新配对。<a href="ms-settings:bluetooth">打开 Windows 蓝牙设置</a><button id="btn-bt-go">已配对，继续连接</button></div>
+
+<div id="sites-wrap" hidden>
+  <table id="sites">
+    <thead><tr><th>序号</th><th>名称</th><th>模式</th><th>行</th><th>列</th><th>长度</th></tr></thead>
+    <tbody id="sites-body"></tbody>
+  </table>
+</div>
+
+<div class="row">
+  <input id="site-name" class="wide" maxlength="20" placeholder="站点名（大写字母/数字/-/. /空格，≤8 字符）">
+</div>
+<div class="row">
+  <select id="site-mode"><option value="PW">PW</option><option value="PIN">PIN</option></select>
+  <select id="site-row"><option>1</option><option>2</option><option>3</option><option>4</option>
+    <option>5</option><option>6</option><option>7</option><option>8</option></select>
+  <select id="site-col"><option>A</option><option>B</option><option>C</option><option>D</option>
+    <option>E</option><option>F</option><option>G</option><option>H</option><option>I</option><option>J</option></select>
+  <input id="site-len" class="narrow" type="number" min="4" max="16" value="8">
+  <button id="btn-add" disabled>添加站点</button>
+  <button id="btn-set" disabled>修改站点</button>
+  <button id="btn-del" class="ghost" disabled>删除站点</button>
+  <span class="hint">PW 长度 4-16，PIN 长度 4-6；修改/删除需先填已存在的名称。</span>
+</div>
+
+<div id="log"></div>
+
+<div class="row">
+  <div id="export-warn">备份含种子明文，妥善保管</div>
+  <textarea id="export-out" readonly placeholder="点「导出备份」后，备份原文会整段列在这里，可整段复制保存"></textarea>
+</div>
+<div class="row">
+  <button id="btn-copy" class="ghost" disabled>复制备份</button>
+</div>
+
+<div class="row">
+  <textarea id="restore-in" placeholder="粘贴备份原文恢复：PWCARD 1 头行、SEED ...、SITE ...、OK EXPORT n，# 注释与空行忽略。恢复种子时需在设备上按 OK 确认。"></textarea>
+  <button id="btn-restore" class="ghost" disabled>恢复备份</button>
+</div>
+
+<div id="print-area" hidden></div>
+
+<script>
+"use strict";
+const NUS = { svc: "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
+              rx:  "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
+              tx:  "6e400003-b5a3-f393-e0a9-e50e24dcca9e" };
+/* 55 个不混淆的卡片字符（main/pw_core.c PW_ALPHABET）：小写无 i/l/o，
+ * 大写无 I/O，数字无 0/1。 */
+const ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const CARD_ROW_RE = new RegExp("^CARD ([1-8]) ([" + ALPHABET + "]{10})$");
+const COLS = "ABCDEFGHIJ";
+const NAME_MAX = 8;
+const LENGTHS = { PW: [4, 16], PIN: [4, 6] };
+const EMPTY_NAME_MSG = "空名站点无法通过联机 SET/DEL 修改或删除：设备按名称精确定位站点，" +
+                       "无法定位空名站点；请在设备上改名或删除";
+const MISMATCH_HINT = "应答与指令不符（设备上可能有上一条指令的应答残留）";
+let device = null, rx = null, busy = false, rxbuf = "";
+/* 数据线（Web Serial）传输状态：serialWriter 持有 writable 锁；serialLoop
+ * 是读循环自身的 Promise，主动断开要等它退出、锁释放后再关串口 */
+let serialPort = null, serialWriter = null, serialReader = null, serialLoop = null;
+/* 任一传输的连接流程进行中（系统选择器开着或握手未完成）：期间两个
+ * 连接按钮都禁用，避免两个系统选择器被先后打开、两种传输被同时拉起 */
+let connecting = false;
+/* 蓝牙或数据线任一已连接：连接标志与「未连接」判断都走这里 */
+const connected = () => !!device || !!serialPort;
+/* Windows 的配对服务对「网页发起的配对」直接报失败，一旦触发可能长
+ * 时间卡死（实测隔夜才恢复；重启电脑能否恢复没有实测过）：Windows 上
+ * 本页连上过蓝牙之前，先在页面内给出配对指引，点「已配对，继续连接」
+ * 才发起连接；订阅首次被拒立即停止不重试
+ * （见 btn-connect 入口、#pair-hint 与 subscribeTx 的 Windows 分支） */
+const isWindows = () => /Windows/i.test(navigator.userAgent);
+/* Windows 两步确认的门：本页这次加载里蓝牙连上过一次（订阅成功）才
+ * 置 true，之后点「蓝牙连接」直接发起、不再指引；只在内存里，不写
+ * localStorage/sessionStorage，刷新后回到第一步。只有 Windows 分支
+ * 读它（见 btn-connect 入口）。 */
+let btConfirmed = false;
+let sites = [];             // 最近一次 LIST 的结果，供修改/删除核对名称
+let sitesComplete = false;  // sites 是否是完整列表（增删改只维护完整镜像）
+let lastCrc = null;   // 最近一次成功导出的种子 CRC，打印卡片时作页脚；
+                      // 断线或种子变更后清空，避免把旧 CRC 印到新卡片上（M3）
+/* pending 是当前在等终止符的请求：sendLine 用它把「发指令」和「等应答」
+ * 连起来，保证上一条 OK/ERR 到达前绝不下发下一条（恢复备份逐条等待）。 */
+let pending = null;
+/* decoder 在每次连接建立时新建（见连接处理），整个连接内共用这一个：
+ * decode 带 {stream:true} 时，被片边界切开的多字节字符会留到下一片拼完
+ * 再输出；每片新建解码器会把残缺序列替换成乱码（U+FFFD）。跨连接复用
+ * 会把上一连接的流式残留带进来，所以连接时必须换新的。 */
+let decoder = null;
+/* 保守的 BLE 单次写入长度：默认 ATT MTU 23 再去掉 3 字节头 */
+const CHUNK = 20;
+/* v1.3：设备端把 TX 通知订阅改成「链路已加密才接受」。未配对的中心端
+ * 第一次 startNotifications 会被拒；配对由中心端被拒后自行发起
+ * （Just Works），设备不主动发起配对。所以被拒后只记录错误、把状态切到
+ * 「等待配对…」，再约每秒重试订阅一次，最多等 PAIRING.maxWaitMs，
+ * 期间不向设备写入任何数据。 */
+const PAIRING = { retryMs: 1000, maxWaitMs: 20000 };
+/* 通知订阅成功之前绝不向设备发送任何指令：按钮保持禁用，
+ * sendLine 里也拦一道（订阅未完成时指令一律拒绝）。 */
+let linkReady = false;
+/* 状态栏文字：首次订阅尝试之前显示「连接中…」，订阅被拒进入
+ * 等待后才显示「等待配对…」（已配对的连接不该闪现等待提示）。 */
+let pairWait = false;
+/* 连续连接失败次数：订阅成功清零；达到 2 次时在「连接失败」日志后面
+ * 追加一条到系统蓝牙设置删除/重新配对的恢复提示（设备存储重建或整机
+ * 刷写后会忘记配对，系统这边还记着时会反复连接失败）。 */
+let connFails = 0;
+/* 连接代次：每次断开自增。等待配对的旧流程醒来后发现代次已变，
+ * 说明这条连接已被断开重连，直接安静退出，不碰新连接的状态。 */
+let connGen = 0;
+/* 用户主动断开时的代次：点「断开」在调 disconnect() 之前同步记下当时
+ * 的 connGen。Windows 被拒分支用它识别「用户已放弃的流程」——无论被拒
+ * 事件和断开事件谁先到都不再提示；对端或主机自己断线的被拒不受影响，
+ * 仍按原行为给出指引。 */
+let userAbortGen = null;
+
+const $ = id => document.getElementById(id);
+const log = (s, cls) => {
+  const d = document.createElement("div");
+  if (cls) d.style.color = "#ffd98a";
+  d.textContent = maskSeed(s);
+  const box = $("log");
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+};
+/* 日志里种子只显示为 SEED <已遮蔽> <crc>：8 位以上的 hex 都算种子材料，
+ * 设备 BLE 分片产生的半行、报错里带的残缺种子也一样被遮蔽（L9） */
+const maskSeed = s => s.replace(/SEED\s+[0-9a-fA-F]{8,}/gi, "SEED <已遮蔽>");
+const esc = s => { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; };
+const friendly = e => (e && e.message) ? e.message : String(e);
+
+/* 断线处理是同一个函数引用：同一设备断开重连时 addEventListener 不会
+ * 重复注册（同一 (type, listener) 只挂一次），断开也不会打出多行（L8b） */
+/* 作废本次会话的数据（M3）：最近一次成功导出的校验码、导出框里的
+ * 明文备份、站点列表镜像。断线与数据线下设备退出联机页共用——设备侧
+ * 数据可能已变：旧校验码不能再印上卡片页脚，旧备份不能再留在导出框 */
+function invalidateSessionData() {
+  lastCrc = null;
+  $("export-out").value = "";
+  $("export-warn").classList.remove("show");
+  sites = [];
+  sitesComplete = false;
+  $("sites-wrap").hidden = true;
+}
+
+/* 断开清理（蓝牙断开事件与数据线读循环收尾共用，不要复制两份）：
+ * 结算挂起请求，作废会话数据（M3），复位传输与界面 */
+function handleDisconnected() {
+  const p = pending;
+  if (p) settle(p, false, new Error("连接已断开"));
+  rxbuf = "";
+  decoder = null;
+  rx = null;
+  linkReady = false;
+  pairWait = false;
+  invalidateSessionData();
+  device = null;
+  serialPort = null;
+  serialWriter = null;
+  serialLoop = null;
+  setButtons();
+  log("已断开");
+}
+
+function onDisconnected() {
+  connGen++;   // 作废所有还在等待配对的旧连接流程（W1）
+  handleDisconnected();
+}
+
+const ACTION_IDS = ["btn-list", "btn-export", "btn-card", "btn-add",
+                    "btn-set", "btn-del", "btn-restore"];
+function setButtons() {
+  const on = connected() && !busy && linkReady;
+  for (const id of ACTION_IDS) $(id).disabled = !on;
+  /* 复制备份只跟导出框内容走：指令结束不能把空内容重新启用（L8d） */
+  $("btn-copy").disabled = !on || !$("export-out").value;
+  /* 两种传输互斥：一种已连接时禁用另一种的连接按钮；任一连接流程
+   * 进行中（connecting）时两个连接按钮都禁用 */
+  $("btn-connect").disabled = !!serialPort || connecting;
+  $("btn-serial").disabled = !!device || connecting;
+  /* 指引条里的「已配对，继续连接」与连接互斥：任一传输已连接或连接
+   * 流程进行中时禁用（条本身只在 Windows 未连接时出现） */
+  $("btn-bt-go").disabled = !!device || !!serialPort || connecting;
+  $("btn-connect").textContent = device ? "断开" : "蓝牙连接";
+  $("btn-serial").textContent = serialPort ? "断开数据线" : "数据线连接";
+  /* 常驻小字只面向 Windows（其他平台等配对即可），未连接时可见 */
+  $("bt-hint").hidden = !isWindows() || connected();
+  $("state").textContent =
+    serialPort ? (busy ? "指令执行中…"
+                       : (linkReady ? "已连接（数据线）"
+                                    : "设备已退出电脑联机页，请在设备上重新进入"))
+    : device ? (linkReady ? (busy ? "指令执行中…" : "已连接")
+                          : (pairWait ? "等待配对…" : "连接中…"))
+             : "未连接";
+}
+
+/* a-z -> A-Z，其余不动：与设备端一致，只折叠 ASCII 字母 */
+const asciiUpper = s => s.replace(/[a-z]/g, c => c.toUpperCase());
+
+function sanitizeName(raw) {
+  const name = asciiUpper(raw).replace(/ {2,}/g, " ").trim();
+  if (!name) throw new Error("站点名为空");
+  if (/[^A-Z0-9.\- ]/.test(name)) throw new Error("站点名含非法字符（只允许 A-Z 0-9 - . 空格）");
+  if (name.length > NAME_MAX) throw new Error("站点名超过 " + NAME_MAX + " 个字符");
+  return name;
+}
+
+function crc8(bytes) {
+  let crc = 0;
+  for (const b of bytes) {
+    crc ^= b;
+    for (let i = 0; i < 8; i++) {
+      crc = (crc & 0x80) ? ((crc << 1) ^ 0x07) & 0xff : (crc << 1) & 0xff;
+    }
+  }
+  return crc;
+}
+const hexToBytes = hex => {
+  const out = [];
+  for (let i = 0; i < hex.length; i += 2) out.push(parseInt(hex.substr(i, 2), 16));
+  return out;
+};
+
+function checkSeed(hex, crc) {
+  /* 报错不回显原文：残缺的种子（如 BLE 半行）也可能带出大半真种子（L9） */
+  if (!/^[0-9a-fA-F]{32}$/.test(hex || "")) {
+    throw new Error("种子不是 32 位 hex（收到 " + (hex || "").length + " 个字符）");
+  }
+  const seed = hexToBytes(hex);
+  if (seed.every(b => b === 0)) throw new Error("种子为全零，设备会拒绝");
+  if (crc !== undefined && crc !== null) {
+    if (!/^[0-9a-fA-F]{2}$/.test(crc)) throw new Error("种子 CRC 不是 2 位 hex：" + crc);
+    const want = crc8(seed).toString(16).padStart(2, "0");
+    if (crc.toLowerCase() !== want) {
+      throw new Error("种子 CRC " + crc + " 与计算值 " + want + " 不符");
+    }
+  }
+  return hex.toLowerCase();
+}
+
+/* 从右往左切出末尾 n 个记号，前面的合回一个（名称可含空格，
+ * 与 Python 端 parse_site_row 的 rsplit 行为一致）。 */
+function splitTail(text, n) {
+  const parts = text.split(" ");
+  if (parts.length < n + 1) return null;
+  return [parts.slice(0, parts.length - n).join(" ")].concat(parts.slice(parts.length - n));
+}
+
+function checkSiteParts(name, mode, row, col, len, line, allowEmpty) {
+  /* 与脚本端一致：模式和列号大小写均可，折叠为大写；名称按原始
+   * 大小写保留（展示用），只按折叠后的形式校验字符集。allowEmpty
+   * 用于设备导出的行：设备键盘可能存出空名站点，行形如 "SITE  PW 3 C 8"，
+   * 校验放行但调用方要给出警告（M2）。 */
+  const m = asciiUpper((/^(PW|PIN)$/i.exec(mode) || [])[1] || "");
+  if (!m) throw new Error("模式非法：" + line);
+  if (!/^[1-8]$/.test(row)) throw new Error("行号必须是 1-8：" + line);
+  const colUp = asciiUpper(col);
+  if (!/^[A-J]$/.test(colUp)) throw new Error("列号必须是 A-J：" + line);
+  if (!/^[0-9]+$/.test(len)) throw new Error("长度必须是数字：" + line);
+  const [lo, hi] = LENGTHS[m];
+  const n = Number(len);
+  if (n < lo || n > hi) throw new Error("长度超出 " + m + " 的 " + lo + "-" + hi + "：" + line);
+  const trimmed = name.trim();
+  if (!trimmed) {
+    if (allowEmpty) return { name, mode: m, row: Number(row), col: colUp, len: n, unnamed: true };
+    throw new Error("名称为空：" + line);
+  }
+  if (/[^A-Z0-9.\- ]/.test(asciiUpper(trimmed))) throw new Error("名称含非法字符：" + line);
+  if (trimmed.length > NAME_MAX) throw new Error("名称超过 " + NAME_MAX + " 个字符：" + line);
+  return { name, mode: m, row: Number(row), col: colUp, len: n };
+}
+
+function parseSiteRow(line, allowEmpty) {
+  const parts = splitTail(line.slice(5), 4);  // 去掉 "SITE " 前缀
+  if (!parts) throw new Error("SITE 行缺少名称或参数：" + line);
+  return checkSiteParts(parts[0], parts[1], parts[2], parts[3], parts[4], line, allowEmpty);
+}
+
+function parseListRow(line) {
+  const parts = splitTail(line.slice(5), 4);  // 去掉 "LIST " 前缀
+  if (!parts) throw new Error("LIST 行无法解析：" + line);
+  const sp = parts[0].indexOf(" ");
+  if (sp < 0) throw new Error("LIST 行缺少序号或名称：" + line);
+  const site = checkSiteParts(parts[0].slice(sp + 1), parts[1], parts[2], parts[3], parts[4], line, true);
+  site.index = parts[0].slice(0, sp);
+  return site;
+}
+
+function renderSites() {
+  const body = sites.map(s =>
+    "<tr><td>" + esc(s.index) + "</td><td>" + esc(s.name.trim() ? s.name : "(未命名)") +
+    "</td><td>" + esc(s.mode) +
+    "</td><td>" + s.row + "</td><td>" + esc(s.col) + "</td><td>" + s.len + "</td></tr>").join("");
+  $("sites-body").innerHTML = body || "<tr><td colspan=\"6\">（无站点）</td></tr>";
+  $("sites-wrap").hidden = false;
+}
+
+/* 应答终止符（OK/ERR，不含 LINK 横幅）到达时结算当前请求 */
+function settle(p, ok, value) {
+  if (pending !== p) return;
+  clearTimeout(p.timer);
+  pending = null;
+  busy = false;
+  setButtons();
+  if (ok) p.resolve(value); else p.reject(value);
+}
+
+function handleLine(line) {
+  if (/^OK LINK OPEN/.test(line)) {
+    /* 联机页（重新）打开会回放日志，之前收到的可能是残行：丢弃 */
+    const p = pending;
+    if (p) p.data.length = 0;
+    if (serialPort) {
+      /* 数据线：设备重新进入联机页，恢复指令通道（蓝牙路径不需要这层：
+       * 链路加密的恢复走配对等待，见 subscribeTx） */
+      linkReady = true;
+      setButtons();
+    }
+    return;
+  }
+  if (/^OK LINK CLOSE/.test(line)) {
+    const p = pending;
+    if (p) settle(p, false, new Error("设备已退出电脑联机页"));
+    if (serialPort) {
+      /* 数据线：串口还在、但设备已退出联机页——禁用指令并作废会话
+       * 数据（设备侧可能重生成卡或恢复过种子，旧校验码与旧备份不能再
+       * 用）；设备重新进入后会收到 OK LINK OPEN，按上面恢复。蓝牙路径
+       * 不需要这层：设备退出联机页时蓝牙连接会被断开 */
+      linkReady = false;
+      invalidateSessionData();
+      setButtons();
+    }
+    return;
+  }
+  const p = pending;
+  if (p && (/^OK /.test(line) || line === "OK" || /^ERR /.test(line))) {
+    settle(p, true, { term: line, data: p.data });
+    return;
+  }
+  if (p) p.data.push(line);
+}
+
+async function writeAll(line) {
+  const bytes = new TextEncoder().encode(line + "\n");
+  /* 数据线一次写整行（按 MTU 分片是蓝牙的事） */
+  if (serialWriter) {
+    await serialWriter.write(bytes);
+    return;
+  }
+  const once = async () => {
+    /* 一行最长约 96 字节，超过默认 MTU：分片顺序写入，由接收端组行 */
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      await rx.writeValue(bytes.subarray(i, Math.min(i + CHUNK, bytes.length)));
+    }
+  };
+  try { await once(); }
+  catch (e) {
+    /* 设备不主动发起配对，订阅成功时链路通常已加密，正常不会在这里
+     * 遇到配对错误；写入若碰到配对类错误说明链路还没加密，
+     * 保留一次重试作兜底（Just Works 完成需几秒） */
+    if (!/pair/i.test(e.message)) throw e;
+    log("配对未完成，4 秒后重试…", 1);
+    await new Promise(r => setTimeout(r, 4000));
+    await once();
+  }
+}
+
+async function sendLine(line, timeout = 10000) {
+  if (!connected()) throw new Error("未连接");
+  if (!linkReady) {
+    throw new Error(serialPort
+      ? "设备已退出电脑联机页，请在设备上重新进入后重试"
+      : "通知订阅尚未完成（等待配对中），暂不能发送指令");
+  }
+  if (busy) throw new Error("上一条指令尚未完成");
+  busy = true;
+  setButtons();
+  const p = { data: [], timer: null, resolve: null, reject: null };
+  pending = p;
+  const done = new Promise((resolve, reject) => { p.resolve = resolve; p.reject = reject; });
+  p.timer = setTimeout(() => settle(p, false,
+    new Error("设备无响应（超时 " + Math.round(timeout / 1000) + " 秒），请确认设备停在「电脑联机」页。" +
+              "若当时设备不在联机页，该指令不会被执行（设备打开联机页时会丢弃之前积压的输入）")),
+    timeout);
+  log("→ " + line);
+  try { await writeAll(line); }
+  catch (e) { settle(p, false, e); }
+  return done;
+}
+
+/* 「ERR 忙」= 设备界面锁没让出来，库未改动：等 1 秒重发同一条一次（M1） */
+async function sendWithBusyRetry(line, timeout) {
+  let r = await sendLine(line, timeout);
+  if (/^ERR 忙/.test(r.term)) {
+    log("ERR 忙：设备界面正忙，1 秒后重试同一条指令", 1);
+    await new Promise(res => setTimeout(res, 1000));
+    r = await sendLine(line, timeout);
+  }
+  return r;
+}
+
+/* M5：应答终止符必须与指令核对——ADD/SET/DEL 要回显「OK <动词> <规范名>」 */
+function expectEcho(verb, name, term) {
+  const want = "OK " + verb + " " + name;
+  if (term !== want) throw new Error("期望 " + want + "，实收 " + term + "：" + MISMATCH_HINT);
+}
+
+/* M5：LIST 必须是 OK LIST n 且数据行数等于 n */
+function listRows(data, term) {
+  const m = /^OK LIST (\d+)$/.exec(term);
+  if (!m) throw new Error("期望 OK LIST n 终止行，实收 " + term + "：" + MISMATCH_HINT);
+  const rows = [];
+  for (const line of data) {
+    if (line.startsWith("LIST ")) rows.push(parseListRow(line));
+  }
+  if (rows.length !== Number(m[1])) {
+    throw new Error("LIST 不完整：收到 " + rows.length + " 行，设备报告 " + m[1] + " 行：" + MISMATCH_HINT);
+  }
+  return rows;
+}
+
+async function run(line, timeout, then) {
+  try {
+    const reply = await sendLine(line, timeout);
+    then(reply);
+  } catch (e) { log(friendly(e), 1); }
+}
+
+/* L2：警告名称会被折叠空格的行（恢复/导出时给出，行本身不改）。
+ * 只对空格折叠告警——ASCII 大小写折叠是恢复的常规行为，不告警。 */
+function warnFoldedNames(lines) {
+  for (const line of lines) {
+    const s = parseSiteRow(line, true);
+    if (!s.name.trim()) continue;
+    const folded = s.name.replace(/ {2,}/g, " ").trim();
+    if (folded !== s.name) {
+      log("警告：站点名 " + JSON.stringify(s.name) + " 恢复时将折叠为 " +
+          JSON.stringify(folded) + "（首尾/连续空格会被折叠）", 1);
+    }
+  }
+}
+
+/* v1.3：先订阅 TX 通知。被拒（链路未加密）时只记录错误进入等待，
+ * 不向设备写入任何数据（配对由中心端被拒后自行发起，设备不主动
+ * 发起配对），然后约每秒重试一次，最多等 PAIRING.maxWaitMs。
+ * gen 是发起本次连接时的连接代次：等待期间设备断开重连会让代次过期，
+ * 本函数随即安静返回 false，不碰新连接。
+ * 返回 true = 订阅成功；返回 false = 等待期间设备断开或代次过期
+ * （onDisconnected 已复位界面）；超时或不可重试的错误则先在日志里给出
+ * 原因再抛错，交给连接流程现有的失败路径断开并复位。 */
+async function subscribeTx(txChar, rxChar, gen) {
+  const deadline = Date.now() + PAIRING.maxWaitMs;
+  let firstRejection = false, retries = 0;
+  while (true) {
+    if (connGen !== gen || !device || !device.gatt || !device.gatt.connected) return false;
+    try {
+      await txChar.startNotifications();
+      return connGen === gen;
+    } catch (e) {
+      /* 特征不存在或平台不支持通知：重试没有意义，直接失败并说明原因。
+       * 其余错误名（各平台对「链路未加密/认证不足」的报法不统一）都按
+       * 等待配对处理。 */
+      if (e && (e.name === "NotSupportedError" || e.name === "NotFoundError")) {
+        log("通知订阅失败（" + e.name + ": " + friendly(e) +
+            "）：该平台或设备不支持此特征的通知，重试无意义", 1);
+        throw new Error("通知订阅未完成（" + e.name + "）");
+      }
+      if (!firstRejection) {
+        firstRejection = true;
+        if (isWindows()) {
+          /* 用户点「断开」后的被拒属于用户已放弃的流程：无论被拒和断开
+           * 事件谁先到都不提示（断开分支在调 disconnect() 前已同步记下
+           * userAbortGen，见 btn-connect）；对端或主机自己断线的被拒不在
+           * 此列，仍按原行为给出指引。外层 bleConnect 的 catch 里的代次
+           * 判断负责其余清理 */
+          if (userAbortGen === gen) return false;
+          /* Windows 的配对服务对「网页发起的配对」直接报失败：每重试一次
+           * 就失败一次，还会拖住系统设置里的配对——立即停止并给指引。
+           * 这是「还没配对」不是连接失败：catch 里按标记跳过计数。
+           * 真机上 Windows 的被拒报 NetworkError: Authentication failed
+           * （2026-12-10 实测）；NotSupportedError / NotFoundError 走上面
+           * 那条「不支持、快速失败」分支，到不了这里。 */
+          log("通知订阅被拒（链路未加密）：" + (e && e.name ? e.name + ": " : "") +
+              friendly(e) + "。Windows 无法从网页发起配对：请先在系统蓝牙设置里" +
+              "配对 PWCARD-LINK，配对后点「已配对，继续连接」；或改用「数据线连接」。" +
+              "若系统里已配对仍连不上：设备可能已忘记配对（存储重建或刷机后），请在系统" +
+              "蓝牙设置里删除 PWCARD-LINK 后重新配对。", 1);
+          $("pair-hint").hidden = false;
+          const err = new Error("通知订阅未完成（Windows 需先在系统设置里配对）");
+          err.noFailureCount = true;
+          throw err;
+        }
+        pairWait = true;
+        setButtons();
+        log("通知订阅被拒（链路未加密）：" + (e && e.name ? e.name + ": " : "") +
+            friendly(e) + "，等待配对…", 1);
+      } else {
+        if (Date.now() >= deadline) {
+          log("等待配对超时（" + Math.round(PAIRING.maxWaitMs / 1000) + " 秒），通知订阅仍未成功。" +
+              "安卓：请留意并同意系统的配对提示；Windows：请先在 Windows 蓝牙设置里" +
+              "配对名为 PWCARD-LINK 的设备，再回到本页点连接。", 1);
+          throw new Error("通知订阅未完成（等待配对超时）");
+        }
+        retries++;
+        log("通知订阅重试第 " + retries + " 次…", 1);
+      }
+      /* 首次被拒后的下一次尝试同样先等一个 retryMs，保持约每秒一次的节奏 */
+      await new Promise(r => setTimeout(r, PAIRING.retryMs));
+    }
+  }
+}
+
+$("btn-connect").onclick = async () => {
+  if (device) {
+    $("pair-hint").hidden = true;   // 用户主动断开：指引条使命完成
+    userAbortGen = connGen;   // 记下用户放弃的流程：其后的被拒不提示（见 subscribeTx）
+    device.gatt.disconnect();
+    return;
+  }
+  if (connecting) return;   // 已有连接流程进行中：不叠加第二个
+  if (isWindows() && !btConfirmed) {
+    /* Windows 首次连接（本页还没连上过蓝牙）不直接发起，先给配对指引。
+     * 不用浏览器的同步确认弹窗：浏览器的点击手势（transient user
+     * activation）只保留 5 秒，requestDevice 又要求存在这样的手势——
+     * 说明读超过 5 秒再点「确定」，弹窗关闭时手势已过期，设备选择器
+     * 弹不出来。改成页面内两步：指引条里的按钮被点下时本身就是一次
+     * 新手势，不受时间限制。这里不发任何请求：不改 connecting、不
+     * 计入 connFails，状态仍是「未连接」。 */
+    $("pair-hint").hidden = false;
+    log("Windows 上的蓝牙需要先在系统设置里配对 PWCARD-LINK：已配对的请点「已配对，继续连接」");
+    return;
+  }
+  return bleConnect();
+};
+
+/* 「已配对，继续连接」（#pair-hint 里的按钮）：两步确认的第二步，这次
+ * 点击本身就是新的用户手势。从进入到 requestDevice 之间不能有 await
+ * （bleConnect 在第一个 await 前同步发起请求）。互斥：已连接或等待配对
+ * （device 已置位）、连接流程进行中、数据线已连接时直接返回 */
+$("btn-bt-go").onclick = () => {
+  if (device || connecting || serialPort) return;
+  return bleConnect();
+};
+
+/* 连接流程主体：btn-connect（非 Windows，或 Windows 上已连上过一次）
+ * 与 btn-bt-go（两步确认的第二步）共用。调用方保证互斥（device 为空
+ * 且没有进行中的 connecting 流程） */
+async function bleConnect() {
+  connecting = true;
+  /* 本流程是否仍持有标志：在进入等待配对前提前解除后，finally 不再清，
+   * 免得旧流程的收尾把新流程刚置位的标志抹掉 */
+  let holdsConnecting = true;
+  setButtons();
+  /* 本次连接的代次：等待/失败期间若发生断开重连，代次即过期 */
+  const gen = connGen;
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: "PWCARD-LINK" }],
+      optionalServices: [NUS.svc],
+    });
+    /* onDisconnected 是同一个函数引用：同一设备重连不会重复注册（L8b） */
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(NUS.svc);
+    rx = await svc.getCharacteristic(NUS.rx);
+    /* 每次连接新建解码器并清空行缓冲：上一连接 {stream:true} 留下的
+     * 半个多字节字符不能带进新连接。 */
+    decoder = new TextDecoder();
+    rxbuf = "";
+    const tx = await svc.getCharacteristic(NUS.tx);
+    /* 订阅成功前不发任何指令，指令按钮也保持禁用；首试之前显示
+     * 「连接中…」，订阅被拒后才切换成「等待配对…」 */
+    linkReady = false;
+    pairWait = false;
+    /* 选择器与 gatt 握手已结束：解除「连接进行中」——等待配对期间仍可
+     * 点「断开」中止等待（device 已置位，数据线按钮已被互斥禁用） */
+    connecting = false;
+    holdsConnecting = false;
+    setButtons();
+    /* 等待期间设备断开或代次过期时 subscribeTx 返回 false：
+     * onDisconnected 已复位界面，这里不再补刀 */
+    if (!(await subscribeTx(tx, rx, gen))) return;
+    /* 通知是字节流分片：流式解码后按行拼好再展示、解析 */
+    tx.addEventListener("characteristicvaluechanged", e => {
+      rxbuf += decoder.decode(e.target.value, { stream: true });
+      let i;
+      while ((i = rxbuf.indexOf("\n")) >= 0) {
+        const line = rxbuf.slice(0, i).trim();
+        rxbuf = rxbuf.slice(i + 1);
+        if (!line) continue;
+        log("← " + line);
+        handleLine(line);
+      }
+    });
+    linkReady = true;
+    btConfirmed = true;   // 本页连上过一次：Windows 两步确认从此不再拦
+    pairWait = false;
+    connFails = 0;
+    $("pair-hint").hidden = true;   // 已连上：指引条使命完成
+    log("已连接 " + (device.name || "?") + "，链路已加密，可以发送指令");
+    setButtons();
+  } catch (e) {
+    /* 代次已过期 = 这条连接已被断开重连：失败属于旧流程，不能打印
+     * 「连接失败」、更不能断开 device 现在指向的新连接（W1） */
+    if (connGen !== gen) return;
+    /* 带 noFailureCount 的错误（Windows 的「还没配对」指引路径）按定义
+     * 不算连接失败：指引已在 subscribeTx 里打过，这里不再补「连接失败」 */
+    if (!e || !e.noFailureCount) log("连接失败: " + friendly(e), 1);
+    /* 取消设备选择器不算连接失败：requestDevice 被拒时 device 还是 null。
+     * 恢复提示只在本次确实计了数时判断——放在计数外面的话，先真实失败
+     * 两次后，之后每次取消都会把旧计数再弹一遍 */
+    if (device) {
+      /* Windows 的「还没配对」指引路径（noFailureCount）不是连接失败：
+       * 不计数、不弹恢复提示 */
+      if (!e || !e.noFailureCount) {
+        connFails++;
+        if (connFails >= 2) {
+          log("已连续 " + connFails + " 次连接失败。请打开系统的蓝牙设置查看 PWCARD-LINK：" +
+              "已配对就先删除再重新配对，未配对就直接配对，然后回到本页重试。" +
+              "（设备存储重建或整机刷写后会忘记配对，需要重新配对。）", 1);
+        }
+      }
+    }
+    /* 中途失败要主动断开 gatt：设备侧保持连接会停止广播，影响重连（L8c） */
+    if (device && device.gatt && device.gatt.connected) device.gatt.disconnect();
+    device = null;
+    linkReady = false;
+    pairWait = false;
+    setButtons();
+  } finally {
+    if (holdsConnecting) {
+      connecting = false;
+      setButtons();
+    }
+  }
+}
+
+/* —— 数据线（Web Serial）传输 —— */
+
+/* 按安全顺序放控制线并关闭串口：先 requestToSend=false 再
+ * dataTerminalReady=false，最后 close()。真机实测（serial_lines_test.py）：
+ * 按浏览器的方式打开串口（两根线一起置位）→ 使用 → 按这个顺序放线 → 关闭，
+ * 设备不复位；而置位后直接关闭会让设备复位——Windows 关句柄时把两根线
+ * 一前一后放掉。浏览器支持 open 的信号成员时两根线全程不置位，这里放线
+ * 只是无害的多余动作；不支持时才靠这个顺序兜底。
+ * writer 先 close 等挂起的写结束、失败再放锁；设备可能已经不在了，
+ * 每一步都可能抛错，都要吞掉 */
+async function closeSerialPort(port) {
+  if (serialWriter) {
+    /* close 可能永不决出（设备停止收字节）：限时 1 秒，超时后继续走
+     * releaseLock 和放线步骤，不能把界面卡在旧状态 */
+    try {
+      await Promise.race([
+        serialWriter.close(),
+        new Promise(r => setTimeout(r, 1000)),
+      ]);
+    } catch (_) {}
+    try { serialWriter.releaseLock(); } catch (_) {}
+    serialWriter = null;
+  }
+  try { await port.setSignals({ requestToSend: false }); } catch (_) {}
+  try { await port.setSignals({ dataTerminalReady: false }); } catch (_) {}
+  try { await port.close(); } catch (_) {}
+}
+
+async function serialDisconnect() {
+  const port = serialPort;
+  if (!port) return;
+  $("pair-hint").hidden = true;   // 用户主动断开：指引条使命完成
+  serialPort = null;   // 先摘标志：读循环随后自行退出，走不到掉线收尾
+  if (serialReader) {
+    try { await serialReader.cancel(); } catch (_) {}
+  }
+  if (serialLoop) {
+    try { await serialLoop; } catch (_) {}
+    serialLoop = null;
+  }
+  await closeSerialPort(port);
+  handleDisconnected();
+}
+
+/* 读循环：与蓝牙同一套流式解码和按行拆分；固件日志行（I/W/E/D/V 打头）
+ * 直接丢弃、不进日志面板。生命周期只由 serialPort === port 决定（不借用
+ * 蓝牙的连接代数）。循环退出时若不是主动断开（主动断开已先把 serialPort
+ * 置空），设备是被拔掉或串口消失，按已断开做同一套清理 */
+async function serialReadLoop(port) {
+  let reader = null;
+  try {
+    reader = port.readable.getReader();
+    serialReader = reader;
+    while (serialPort === port) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      rxbuf += decoder.decode(value, { stream: true });
+      let i;
+      while ((i = rxbuf.indexOf("\n")) >= 0) {
+        const line = rxbuf.slice(0, i).trim();
+        rxbuf = rxbuf.slice(i + 1);
+        if (!line) continue;
+        if (/^[IWEDV] \(\d+\) /.test(line)) continue;
+        log("← " + line);
+        handleLine(line);
+      }
+    }
+  } catch (_) {
+    /* 读错误：设备被拔、进入休眠导致串口消失——按已断开处理（见下） */
+  } finally {
+    if (reader && serialReader === reader) serialReader = null;
+    if (reader) {
+      try { reader.releaseLock(); } catch (_) {}
+    }
+  }
+  if (serialPort === port) {
+    await closeSerialPort(port);
+    handleDisconnected();
+  }
+}
+
+$("btn-serial").onclick = async () => {
+  if (serialPort) { await serialDisconnect(); return; }
+  if (connecting) return;   // 已有连接流程进行中：不叠加第二个
+  connecting = true;
+  setButtons();
+  let port = null;
+  try {
+    port = await navigator.serial.requestPort();
+    /* dataTerminalReady/requestToSend 是 Web Serial openOption 的成员：
+     * 支持的浏览器全程不置位两根控制线（关标签页、刷新、崩溃也不会
+     * 复位设备）；不支持的浏览器忽略未知成员、回到「打开时一起置位」，
+     * 那时主动断开仍按 RTS→DTR→关闭 的顺序放线兜底 */
+    await port.open({ baudRate: 115200, dataTerminalReady: false, requestToSend: false });
+    serialWriter = await port.writable.getWriter();
+    serialPort = port;
+    /* 与蓝牙同一套行缓冲：每次连接新建解码器并清空行缓冲 */
+    decoder = new TextDecoder();
+    rxbuf = "";
+    linkReady = true;
+    pairWait = false;
+    connFails = 0;
+    $("pair-hint").hidden = true;   // 改用数据线成功：指引条使命完成
+    log("已通过数据线连接，可以发送指令");
+    setButtons();
+    serialLoop = serialReadLoop(port);
+  } catch (e) {
+    /* requestPort 被拒（此时还没拿到 port）才是用户取消：不计数不出
+     * 提示；拿到 port 之后的失败（哪怕同名）一律按「数据线连接失败」
+     * 处理并清理——与蓝牙流程的 if (device) 判据对称。本流程不借用
+     * 蓝牙的连接代数，任何退出路径都走这里的清理 */
+    if (!port && e && e.name === "NotFoundError") {
+      log("已取消选择串口");
+      return;
+    }
+    log("数据线连接失败: " + friendly(e) +
+        "。端口可能被其他程序占用（命令行工具、串口监视器或另一个浏览器标签页）", 1);
+    serialPort = null;
+    if (port) await closeSerialPort(port);
+    setButtons();
+  } finally {
+    connecting = false;
+    setButtons();
+  }
+};
+
+$("btn-list").onclick = () => run("LIST", 15000, ({ term, data }) => {
+  sites = listRows(data, term);
+  sitesComplete = true;
+  renderSites();
+  log("共 " + sites.length + " 个站点");
+});
+
+/* 导出校验：与 pwcard_tool.py 的 collect_export 同一条规则——头行必须是
+ * PWCARD 1，SEED 行 32 位 hex 且 CRC 用本页重算核对，SITE 行逐条校验，
+ * 条数必须与 OK EXPORT n 的 n 一致。不通过就不把内容放进导出框。
+ * 空名站点行（设备键盘可能存出，M2）放行并随结果返回，由调用方警告。 */
+function checkExport(data, term) {
+  const m = /^OK EXPORT (\d+)$/.exec(term);
+  if (!m) throw new Error("EXPORT 应答缺少 OK EXPORT n 终止符：" + term);
+  let header = null, seedLine = null;
+  const siteLines = [];
+  for (const line of data) {
+    if (/^PWCARD/.test(line)) {
+      if (header !== null) throw new Error("EXPORT 应答有多条 PWCARD 头行");
+      if (line !== "PWCARD 1") throw new Error("不支持的备份版本：" + line);
+      header = line;
+    } else if (line.startsWith("SEED ")) {
+      if (seedLine !== null) throw new Error("EXPORT 应答有多条 SEED 行");
+      const t = line.trim().split(/\s+/);
+      if (t.length !== 3) throw new Error("SEED 行不完整：" + line);
+      checkSeed(t[1], t[2]);
+      seedLine = line;
+    } else if (line.startsWith("SITE ")) {
+      parseSiteRow(line, true);
+      siteLines.push(line);
+    }
+  }
+  if (header === null) throw new Error("EXPORT 应答缺少 PWCARD 1 头行");
+  if (seedLine === null) throw new Error("EXPORT 应答缺少 SEED 行");
+  const n = Number(m[1]);
+  if (siteLines.length !== n) {
+    throw new Error("导出不完整：收到 " + siteLines.length + " 行，设备报告 " + n + " 行");
+  }
+  const seedParts = seedLine.trim().split(/\s+/);
+  return { n,
+           text: [header, seedLine].concat(siteLines).concat([term]).join("\n"),
+           crc: seedParts[2].toLowerCase(),
+           siteLines };
+}
+
+$("btn-export").onclick = () => {
+  $("export-out").value = "";
+  $("export-warn").classList.remove("show");
+  $("btn-copy").disabled = true;
+  lastCrc = null;
+  run("EXPORT", 15000, ({ term, data }) => {
+    const parsed = checkExport(data, term);
+    $("export-out").value = parsed.text;
+    $("export-warn").classList.add("show");
+    $("btn-copy").disabled = false;
+    lastCrc = parsed.crc;
+    log("导出完成：" + parsed.n + " 个站点，备份含种子明文，妥善保管");
+    /* M2/L2：空名站点与会被折叠空格的名称都在导出时给出警告 */
+    const unnamed = parsed.siteLines.filter(l => !parseSiteRow(l, true).name.trim()).length;
+    if (unnamed) {
+      log("警告：" + unnamed + " 个站点名为空（设备键盘可能存出空名站点），已原样保留；" +
+          "恢复时会跳过，联机 SET/DEL 也无法定位它们", 1);
+    }
+    warnFoldedNames(parsed.siteLines);
+  });
+};
+
+$("btn-copy").onclick = async () => {
+  const text = $("export-out").value;
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); log("已复制备份"); }
+  catch (e) { $("export-out").select(); document.execCommand("copy"); log("已复制备份（后备方式）"); }
+};
+
+/* 恢复备份：整体解析校验通过后才发送。有 SEED 行先发（设备等用户按
+ * OK，超时放宽到 75 秒）；随后逐条 SITE 转 ADD/SET，必须等上一条的
+ * OK/ERR 终止符到了再发下一条（sendLine 的 pending 机制保证）。
+ * 先 LIST 预检设备上已有的名称：同名站点发 SET 原位覆盖（M1），所以
+ * 中断后重跑会收敛，不会再卡在「ERR 名称重复」。空名站点行跳过并警告
+ * （联机协议无法定位空名站点，M2）。 */
+function parseBackup(text) {
+  const seeds = [], sites = [];
+  let siteCount = 0;
+  const siteLines = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const verb = asciiUpper(line.trim().split(/\s+/, 1)[0]);
+    if (verb === "PWCARD") {
+      if (line !== "PWCARD 1") throw new Error("不支持的备份版本：" + line);
+      continue;
+    }
+    if (/^OK EXPORT \d+$/.test(line)) {
+      if (Number(line.split(" ")[2]) !== siteCount) {
+        throw new Error("OK EXPORT 数与 SITE 行数不符：" + line);
+      }
+      continue;
+    }
+    if (verb === "SITE") {
+      const s = parseSiteRow(line, true);   // 空名行在这里放行
+      siteCount++;                          // 设备的 n 也把空名行数进去
+      siteLines.push(line);
+      if (!s.name.trim()) {
+        log("已跳过空名站点行（联机协议无法定位空名站点）：" + line, 1);
+        continue;
+      }
+      sites.push({ name: sanitizeName(s.name), mode: s.mode,
+                   row: s.row, col: s.col, len: s.len });
+      continue;
+    }
+    if (verb === "SEED") {
+      const t = line.trim().split(/\s+/);
+      if (t.length < 2 || t.length > 3) throw new Error("SEED 行格式非法：" + line);
+      const hex = checkSeed(t[1], t.length === 3 ? t[2] : undefined);
+      seeds.push("SEED " + hex + (t.length === 3 ? " " + t[2].toLowerCase() : ""));
+      continue;
+    }
+    throw new Error("无法识别的行：" + line);
+  }
+  /* L2：恢复时名称会被折叠空格的行，解析阶段就给出警告 */
+  warnFoldedNames(siteLines);
+  return { seeds, sites };
+}
+
+$("btn-restore").onclick = async () => {
+  let plan;
+  try { plan = parseBackup($("restore-in").value); }
+  catch (e) { return log("备份无效：" + friendly(e), 1); }
+  const total = plan.sites.length;
+  const hasSeed = plan.seeds.length > 0;
+  let done = 0, seedApplied = false;
+  const progress = () => "已处理 " + done + "/" + total + " 个站点" +
+    (hasSeed ? (seedApplied ? "；种子已应用" : "；种子未应用") : "");
+  try {
+    const stored = new Set();
+    if (total) {
+      /* M1 预检：先看设备上已有哪些名称，同名改发 SET 原位覆盖 */
+      const lr = await sendWithBusyRetry("LIST", 15000);
+      if (lr.term.startsWith("ERR")) throw new Error(lr.term);
+      for (const row of listRows(lr.data, lr.term)) stored.add(row.name);
+    }
+    for (const seedCmd of plan.seeds) {
+      log("请在设备上按 OK 确认恢复种子", 1);
+      const r = await sendWithBusyRetry(seedCmd, 75000);
+      if (r.term.startsWith("ERR")) throw new Error(r.term);
+      if (r.term !== "OK SEED") {
+        throw new Error("期望 OK SEED，实收 " + r.term + "：" + MISMATCH_HINT);
+      }
+      seedApplied = true;
+      /* M3：种子一换，上一台/上一次的导出与 CRC 全部作废 */
+      invalidateSessionData();
+    }
+    for (const site of plan.sites) {
+      const verb = stored.has(site.name) ? "SET" : "ADD";
+      if (verb === "SET") log("覆盖同名站点 " + site.name, 1);
+      const cmd = verb + " " + [site.name, site.mode, site.row, site.col, site.len].join(" ");
+      const r = await sendWithBusyRetry(cmd, 15000);
+      if (r.term.startsWith("ERR")) throw new Error(r.term);
+      expectEcho(verb, site.name, r.term);
+      done++;
+      stored.add(site.name);
+    }
+    log("恢复完成：" + progress());
+  } catch (e) {
+    log("恢复中断：" + friendly(e) + "（" + progress() + "）", 1);
+  }
+};
+
+function checkCard(data, term) {
+  if (term !== "OK CARD") throw new Error("CARD 应答缺少 OK CARD 终止符：" + term);
+  const found = {};
+  for (const line of data) {
+    if (!line.startsWith("CARD ")) continue;  // 固件日志行
+    const m = CARD_ROW_RE.exec(line);
+    if (!m) throw new Error("CARD 行非法（行号越界或字符不在 55 字符字母表内）：" + line);
+    const n = Number(m[1]);
+    if (found[n]) throw new Error("CARD 行号重复：" + line);
+    found[n] = m[2];
+  }
+  const rows = [];
+  for (let i = 1; i <= 8; i++) {
+    if (!found[i]) {
+      throw new Error("CARD 不完整：缺少第 " + i + " 行（收到 " +
+                      Object.keys(found).length + " 行）");
+    }
+    rows.push(found[i]);
+  }
+  return rows;
+}
+
+/* 打印视图与 card --out 共用同一套 .card 结构；卡片上只有网格，
+ * 绝不出现种子。页脚 CRC 取自最近一次成功导出，没有就省略。 */
+function renderCard(rows, crc) {
+  const head = "<tr><th></th>" + COLS.split("").map(c => "<th>" + c + "</th>").join("") + "</tr>";
+  const body = rows.map((row, i) =>
+    "<tr><th>" + (i + 1) + "</th>" +
+    row.split("").map(ch => "<td>" + esc(ch) + "</td>").join("") + "</tr>").join("");
+  const foot = crc ? '<div class="foot">校验 ' + esc(crc) + "</div>" : "";
+  $("print-area").innerHTML =
+    '<div class="card"><h1>密码卡</h1><table><thead>' + head +
+    "</thead><tbody>" + body + "</tbody></table>" + foot + "</div>";
+  $("print-area").hidden = false;
+}
+
+$("btn-card").onclick = () => run("CARD", 15000, ({ term, data }) => {
+  const rows = checkCard(data, term);
+  /* 页脚 CRC 只用「本次连接内、最近一次种子变更之后」导出的那份
+   * （lastCrc 在断线和 SEED 成功后都会被清空，M3），否则省略页脚 */
+  renderCard(rows, lastCrc);
+  if (!lastCrc) {
+    log("未显示页脚校验码：本次连接内的导出已经作废（种子变更、断线或设备退出过联机页之后还没有重新导出）", 1);
+  }
+  $("print-area").scrollIntoView({ block: "center" });
+  log("卡片已生成，打开打印对话框…");
+  window.print();
+});
+
+function siteForm() {
+  const mode = $("site-mode").value;
+  const row = $("site-row").value;
+  const col = $("site-col").value;
+  const len = $("site-len").value.trim();
+  const name = sanitizeName($("site-name").value);
+  if (!LENGTHS[mode]) throw new Error("模式非法");
+  if (!/^[1-8]$/.test(row)) throw new Error("行号必须是 1-8");
+  if (!/^[A-J]$/.test(col)) throw new Error("列号必须是 A-J");
+  if (!/^[0-9]+$/.test(len)) throw new Error("长度必须是数字");
+  const [lo, hi] = LENGTHS[mode];
+  const n = Number(len);
+  if (n < lo || n > hi) throw new Error(mode + " 模式长度必须是 " + lo + "-" + hi);
+  return { name, mode, row: Number(row), col, len: n };
+}
+
+function requireKnownName(name) {
+  /* 修改/删除需先填已存在的名称：以最近一次 LIST 的结果核对；
+   * 尚未刷新过列表时交给设备裁决（ERR 无此站点）。 */
+  if (sites.length && !sites.some(s => s.name === name)) {
+    throw new Error("列表中没有站点「" + name + "」，请先刷新列表核对");
+  }
+}
+
+$("btn-add").onclick = () => {
+  let s;
+  try { s = siteForm(); }
+  catch (e) { return log(friendly(e), 1); }
+  run("ADD " + [s.name, s.mode, s.row, s.col, s.len].join(" "), 10000,
+      ({ term }) => {
+        if (term.startsWith("ERR")) throw new Error(term);
+        expectEcho("ADD", s.name, term);
+        /* L8a：本地站点列表同步更新，requireKnownName 不再误报 */
+        if (sitesComplete) {
+          sites.push({ index: "—", name: s.name, mode: s.mode,
+                       row: s.row, col: s.col, len: s.len });
+          renderSites();
+        }
+        log(term);
+      });
+};
+
+$("btn-set").onclick = () => {
+  let s;
+  try {
+    if (!$("site-name").value.trim()) throw new Error(EMPTY_NAME_MSG);
+    s = siteForm(); requireKnownName(s.name);
+  }
+  catch (e) { return log(friendly(e), 1); }
+  run("SET " + [s.name, s.mode, s.row, s.col, s.len].join(" "), 10000,
+      ({ term }) => {
+        if (term.startsWith("ERR")) throw new Error(term);
+        expectEcho("SET", s.name, term);
+        if (sitesComplete) {
+          const row = sites.find(x => x.name === s.name);
+          if (row) {
+            row.mode = s.mode; row.row = s.row; row.col = s.col; row.len = s.len;
+            renderSites();
+          }
+        }
+        log(term);
+      });
+};
+
+$("btn-del").onclick = () => {
+  let name;
+  try {
+    if (!$("site-name").value.trim()) throw new Error(EMPTY_NAME_MSG);
+    name = sanitizeName($("site-name").value); requireKnownName(name);
+  }
+  catch (e) { return log(friendly(e), 1); }
+  run("DEL " + name, 10000,
+      ({ term }) => {
+        if (term.startsWith("ERR")) throw new Error(term);
+        expectEcho("DEL", name, term);
+        if (sitesComplete) {
+          const i = sites.findIndex(x => x.name === name);
+          if (i >= 0) { sites.splice(i, 1); renderSites(); }
+        }
+        log(term);
+      });
+};
+
+$("site-mode").onchange = () => {
+  const [lo, hi] = LENGTHS[$("site-mode").value];
+  $("site-len").min = lo;
+  $("site-len").max = hi;
+  if (Number($("site-len").value) > hi) $("site-len").value = hi;
+};
+
+/* 数据线按钮只在暴露 navigator.serial 的浏览器上显示：仅桌面版
+ * Chrome / Edge 实际可用（安卓 Chrome 也有该接口，但通常没有可用串口） */
+$("btn-serial").hidden = !("serial" in navigator);
+/* 支持数据线时把「数据线连接」排在「蓝牙连接」前面（不支持的平台按钮
+ * 隐藏，顺序无所谓） */
+if ("serial" in navigator) $("btn-connect").before($("btn-serial"));
+/* 常驻小字与配对指引条只面向 Windows（其他平台等配对即可） */
+$("bt-hint").hidden = !isWindows() || connected();
+$("pair-hint").hidden = true;
+setButtons();
+</script>
+</body>
+</html>
