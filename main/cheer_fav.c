@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+#include "cheer_cards.h"
+
 bool cheer_fav_has(const cheer_fav_t *f, uint16_t idx) {
     return cheer_fav_index_of(f, idx) >= 0;
 }
@@ -42,9 +44,15 @@ bool cheer_fav_deserialize(cheer_fav_t *f, const uint8_t *in, size_t len) {
         f->count = 0;
         return false;
     }
-    f->count = (uint8_t)(len / 2u);
-    for (uint8_t i = 0; i < f->count; i++) {
-        f->items[i] = (uint16_t)(in[2u * i] | ((uint16_t)in[2u * i + 1u] << 8));
+    // Corrupt blobs may hold indices past the card library; drop them so a
+    // stale blob never turns into an out-of-range card lookup. The shape
+    // is still valid, so the call succeeds.
+    f->count = 0;
+    for (size_t i = 0; i < len / 2u; i++) {
+        uint16_t idx =
+            (uint16_t)(in[2u * i] | ((uint16_t)in[2u * i + 1u] << 8));
+        if (idx >= CHEER_CARD_COUNT) continue;
+        f->items[f->count++] = idx;
     }
     return true;
 }

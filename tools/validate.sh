@@ -87,7 +87,7 @@ run_static_checks() {
         tests/test_key_guard.c -o "${test_dir}/test_key_guard"
     "${test_dir}/test_key_guard"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
-        tests/test_cheer_cards.c main/cheer_cards.c \
+        tests/test_cheer_cards.c main/cheer_cards.c -lm \
         -o "${test_dir}/test_cheer_cards"
     "${test_dir}/test_cheer_cards"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
@@ -95,7 +95,16 @@ run_static_checks() {
         -o "${test_dir}/test_cheer_tone"
     "${test_dir}/test_cheer_tone"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
-        tests/test_cheer_fav.c main/cheer_fav.c \
+        tests/test_cheer_glow.c main/cheer_glow.c main/cheer_cards.c \
+        -o "${test_dir}/test_cheer_glow"
+    "${test_dir}/test_cheer_glow"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_cheer_status.c main/cheer_status.c main/cheer_glow.c \
+        main/cheer_cards.c \
+        -o "${test_dir}/test_cheer_status"
+    "${test_dir}/test_cheer_status"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_cheer_fav.c main/cheer_fav.c main/cheer_cards.c \
         -o "${test_dir}/test_cheer_fav"
     "${test_dir}/test_cheer_fav"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
@@ -145,6 +154,7 @@ run_static_checks() {
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_key_wake_contract.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_repo.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_glyphs.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_cheer_ui_ascii.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_archive_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_install_passport_skills.py

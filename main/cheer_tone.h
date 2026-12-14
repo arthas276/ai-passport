@@ -13,6 +13,12 @@
 uint8_t cheer_chime_root(int stage);
 int cheer_chime_notes(int stage, bool fanfare, uint8_t *out, int cap);
 
+// v1.4 glow-up run: 6 rising notes [r+4, r+6, r+8, r+11, r+13, r+16]
+// with r = cheer_chime_root(stage) (a rising scale, distinct from the
+// arpeggio fanfare, same r+16 top note; all <= MIDI 96 for every stage).
+// Returns 0 when out is NULL or cap < 6.
+int cheer_chime_glow_notes(int stage, uint8_t *out, int cap);
+
 typedef struct {
     uint32_t phase;      // 1.31 phase accumulator
     uint32_t step;       // phase increment per sample

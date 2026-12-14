@@ -56,6 +56,25 @@ int main(void) {
         if (fc != 5 || n[4] > 96) return 1;
     }
 
-    printf("cheer tone: lut/env/tuning/mix/chimes ok (peak %d)\n", peak);
+    // v1.4 glow run: 6 strictly ascending notes, first = root+4, last =
+    // root+16 (same top note as the fanfare), all inside the band the
+    // chime tests pin (<= MIDI 96); short caps and NULL out are rejected.
+    for (int st = 0; st < CHEER_STAGE_COUNT; st++) {
+        uint8_t g[8];
+        if (cheer_chime_glow_notes(st, g, 8) != 6) return 1;
+        if (g[0] != (uint8_t)(cheer_chime_root(st) + 4)) return 1;
+        if (g[5] != (uint8_t)(cheer_chime_root(st) + 16)) return 1;
+        for (int i = 1; i < 6; i++) {
+            if (g[i] <= g[i - 1]) return 1;
+        }
+        for (int i = 0; i < 6; i++) {
+            if (g[i] > 96) return 1;
+        }
+    }
+    uint8_t g[8];
+    if (cheer_chime_glow_notes(0, g, 5) != 0) return 1;
+    if (cheer_chime_glow_notes(0, NULL, 8) != 0) return 1;
+
+    printf("cheer tone: lut/env/tuning/mix/chimes/glow ok (peak %d)\n", peak);
     return 0;
 }

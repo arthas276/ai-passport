@@ -15,6 +15,7 @@
 
 #define JOB_CHIME 1
 #define JOB_FANFARE 2
+#define JOB_GLOW 3
 
 typedef struct {
     uint8_t job;
@@ -23,6 +24,7 @@ typedef struct {
 
 static QueueHandle_t s_job_q;
 static TaskHandle_t s_task;
+static volatile bool s_muted;   // v1.4 mute switch (worker-side guard)
 
 static void play_note(uint8_t midi, int ms, float amp) {
     cheer_tone_voice_t v;
@@ -52,6 +54,7 @@ static void play_gap(int ms) {
 static void play_seq(const uint8_t *notes, int count, int note_ms,
                      int gap_ms, float amp) {
     for (int i = 0; i < count; i++) {
+        if (s_muted) return;   // mute mid-sequence: drop the rest silently
         play_note(notes[i], note_ms, amp);
         if (i + 1 < count) play_gap(gap_ms);
     }
@@ -64,20 +67,30 @@ static void audio_task(void *arg) {
     audio_job_t job;
     for (;;) {
         if (xQueueReceive(s_job_q, &job, portMAX_DELAY) == pdTRUE) {
+            if (s_muted) continue;   // mute: never start a queued sequence
             uint8_t notes[8];
-            int n = cheer_chime_notes(job.stage, job.job == JOB_FANFARE,
+            int n;
+            if (job.job == JOB_GLOW) {
+                n = cheer_chime_glow_notes(job.stage, notes,
+                                           (int)sizeof(notes));
+            } else {
+                n = cheer_chime_notes(job.stage, job.job == JOB_FANFARE,
                                       notes, (int)sizeof(notes));
+            }
             if (n > 0) {
-                play_seq(notes, n, job.job == JOB_FANFARE ? 170 : 150,
-                         job.job == JOB_FANFARE ? 25 : 30,
-                         job.job == JOB_FANFARE ? 0.85f : 0.8f);
+                // glow shares the celebration fanfare's note timing
+                bool party = job.job != JOB_CHIME;
+                play_seq(notes, n, party ? 170 : 150,
+                         party ? 25 : 30, party ? 0.85f : 0.8f);
             }
         }
     }
 }
 
 esp_err_t cheer_audio_init(void) {
-    s_job_q = xQueueCreate(4, sizeof(int));
+    // The queue item size must be audio_job_t (it was sizeof(int) before
+    // v1.4): a smaller item makes xQueueReceive write past &job.
+    s_job_q = xQueueCreate(4, sizeof(audio_job_t));
     if (!s_job_q) return ESP_ERR_NO_MEM;
     if (xTaskCreate(audio_task, "cheer_audio", 3072, NULL, 4, &s_task) != pdPASS) {
         vQueueDelete(s_job_q);
@@ -94,4 +107,17 @@ void cheer_audio_play_chime(bool fanfare, int stage) {
         .stage = (uint8_t)stage,
     };
     (void)xQueueSend(s_job_q, &job, 0);
+}
+
+void cheer_audio_play_glow(int stage) {
+    if (!s_job_q) return;
+    audio_job_t job = {
+        .job = JOB_GLOW,
+        .stage = (uint8_t)stage,
+    };
+    (void)xQueueSend(s_job_q, &job, 0);
+}
+
+void cheer_audio_set_mute(bool muted) {
+    s_muted = muted;
 }

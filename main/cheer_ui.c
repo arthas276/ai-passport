@@ -8,11 +8,13 @@
 // pulse and idle timers run inside the LVGL task.
 // v1.3 adds: scene tag beside the title, a modal scene picker overlay,
 // dynamic mode hints, and a FAV mark on favorited cards.
+// v1.4 adds: three more scenes (11-row picker), glow-tier lantern colors.
 #include "cheer_ui.h"
 #include "cheer_cards.h"
 #include "cheer_font.h"
+#include "cheer_glow.h"
+#include "cheer_status.h"
 #include "cheer.h"
-#include "ui_pixel.h"
 
 #include "bsp_battery.h"
 #include "bsp_display.h"
@@ -31,7 +33,6 @@
 // as a layer; cream on it still exceeds 7:1.
 #define BG_NIGHT    0x241A12
 #define BG_PANEL    0x2E2117
-#define CARD_PAPER  0xFFF3D6
 #define CARD_BORDER 0xB08A5A
 #define CARD_TEXT   0x3D2E1E
 #define CREAM       0xF2E3C8
@@ -42,26 +43,23 @@ static const uint32_t STAGE_COLORS[CHEER_STAGE_COUNT] = {
     0xC98A4B, 0xE8A24C, 0xF5B84A, 0xFFCE56, 0xFFDF7E, 0xFFEEA6,
 };
 
-static const char *GROUP_CHIPS[CHEER_GRP_COUNT] = {
-    "DAILY", "WORK", "STUDY", "BRAVE", "NIGHT", "OUT",
-};
-
-// Group chip colors, all >= 5:1 on CARD_PAPER (WCAG AA small text).
-static const uint32_t GROUP_COLORS[CHEER_GRP_COUNT] = {
-    0xA05A10, 0x2F6B4F, 0x4A5FA5, 0xB03A3A, 0x53417E, 0x1F6E68,
-};
-
 // Scene picker rows: 0 ALL, 1..CHEER_GRP_COUNT scenes, then favorites.
 #define PICKER_ROW_ALL    0
 #define PICKER_ROW_FAVS   (CHEER_GRP_COUNT + 1)
 #define PICKER_ROW_COUNT  (CHEER_GRP_COUNT + 2)
-#define PICKER_ROW_H      24
+#define PICKER_ROW_H      20
 #define PICKER_PANEL_W    160
-#define PICKER_PANEL_H    244
+// 24 title + 11x20 rows + 26 hint; the top edge sits at y=34, just below
+// the title's line box (ends ~y=31), so the panel never covers it.
+#define PICKER_PANEL_H    270
 
-static const char *PICKER_ROWS[PICKER_ROW_COUNT] = {
-    "ALL", "DAILY", "WORK", "STUDY", "BRAVE", "NIGHT", "OUT", "FAVS",
-};
+// Row labels come from cheer_grp_chip() so the chips stay single-sourced
+// (the picker shows exactly the chips the card view and scene tag use).
+static const char *picker_row_label(int row) {
+    if (row == PICKER_ROW_ALL) return "ALL";
+    if (row == PICKER_ROW_FAVS) return "FAVS";
+    return cheer_grp_chip(row - 1);
+}
 
 static lv_obj_t *s_batt;
 static lv_obj_t *s_volt;
@@ -180,7 +178,7 @@ static void lantern_build(lv_obj_t *scr) {
 
     part(s_lantern, 9, 0, 10, 4, LANTERN_INK);     // hanging ring
     part(s_lantern, 4, 4, 20, 5, LANTERN_INK);     // top cap
-    lv_obj_t *body = part(s_lantern, 2, 9, 24, 26, CARD_PAPER);
+    lv_obj_t *body = part(s_lantern, 2, 9, 24, 26, CHEER_CARD_PAPER);
     lv_obj_set_style_radius(body, 8, 0);
     part(s_lantern, 7, 11, 2, 22, 0xE8D9BC);       // ribs
     part(s_lantern, 19, 11, 2, 22, 0xE8D9BC);
@@ -188,8 +186,12 @@ static void lantern_build(lv_obj_t *scr) {
     part(s_lantern, 4, 35, 20, 5, LANTERN_INK);    // bottom cap
 }
 
-static void lantern_apply(int stage) {
-    uint32_t c = STAGE_COLORS[stage];
+// Halo size/opacity keep following the growth stage; the halo and the
+// lantern's inner light take the glow-tier color once praise enters a tier
+// (tier < 0 stays on the stage palette).
+static void lantern_apply(int stage, int tier) {
+    uint32_t c = tier >= 0 ? CHEER_GLOW_TIERS[tier].color
+                           : STAGE_COLORS[stage];
     lv_obj_set_style_bg_color(s_glow, lv_color_hex(c), 0);
     lv_obj_set_style_bg_opa(s_glow, (lv_opa_t)(50 + stage * 15), 0);
     int g = 44 + stage * 6;
@@ -210,7 +212,10 @@ static void picker_apply(void) {
 static void picker_build(lv_obj_t *scr) {
     s_picker = lv_obj_create(scr);
     lv_obj_remove_flag(s_picker, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(s_picker, (240 - PICKER_PANEL_W) / 2, 44);
+    // Horizontally centred, top edge at y=34: the panel spans y 34..304 and
+    // never covers the title (its line box ends at y=30..31). The scene tag
+    // and battery percent stay visible above it too.
+    lv_obj_set_pos(s_picker, (240 - PICKER_PANEL_W) / 2, 34);
     lv_obj_set_size(s_picker, PICKER_PANEL_W, PICKER_PANEL_H);
     lv_obj_set_style_radius(s_picker, 10, 0);
     lv_obj_set_style_bg_color(s_picker, lv_color_hex(BG_PANEL), 0);
@@ -227,10 +232,10 @@ static void picker_build(lv_obj_t *scr) {
     lv_obj_set_style_radius(s_pick_hl, 6, 0);
 
     for (int i = 0; i < PICKER_ROW_COUNT; i++) {
-        s_pick_labels[i] = text_label(s_picker, PICKER_ROWS[i],
+        s_pick_labels[i] = text_label(s_picker, picker_row_label(i),
                                       &lv_font_montserrat_14, CREAM);
         lv_obj_align(s_pick_labels[i], LV_ALIGN_TOP_MID, 0,
-                     24 + i * PICKER_ROW_H + 4);
+                     24 + i * PICKER_ROW_H + 2);
     }
 
     lv_obj_t *hint = text_label(s_picker, "OK PICK OKL BACK",
@@ -253,8 +258,9 @@ void cheer_ui_build(void) {
     lv_obj_t *title = text_label(scr, "CHEER", &lv_font_montserrat_20,
                                  CREAM);
     lv_obj_set_pos(title, 14, 8);
-    // Scene tag: hidden for ALL. Worst case "SCENE: STUDY" stays left of
-    // the battery corner (pixel budget pinned by test_cheer_ui_budget.c).
+    // Scene tag: hidden for ALL. Worst case "SCENE: BRAVE" stays left of
+    // the right-aligned battery corner; the budget derives from that
+    // label's width (test_cheer_ui_budget.c).
     s_scene = text_label(scr, "", &lv_font_montserrat_14, CARD_MUTED);
     lv_obj_set_pos(s_scene, 84, 14);
     // Right-aligned corner: worst-case "4.44V" measures 41.25 px in
@@ -266,13 +272,13 @@ void cheer_ui_build(void) {
     s_volt = text_label(scr, "--.-V", &lv_font_montserrat_14, CARD_MUTED);
     lv_obj_align(s_volt, LV_ALIGN_TOP_RIGHT, -12, 30);
 
-    // The card is the hero: x14 y50 w212 h172 (four 24 px CJK lines fit).
+    // The card is the hero: x14 y50 w212 h172 (three 28 px CJK lines fit).
     lv_obj_t *card = lv_obj_create(scr);
     lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_pos(card, 14, 50);
     lv_obj_set_size(card, 212, 172);
     lv_obj_set_style_radius(card, 0, 0);
-    lv_obj_set_style_bg_color(card, lv_color_hex(CARD_PAPER), 0);
+    lv_obj_set_style_bg_color(card, lv_color_hex(CHEER_CARD_PAPER), 0);
     lv_obj_set_style_border_color(card, lv_color_hex(CARD_BORDER), 0);
     lv_obj_set_style_border_width(card, 4, 0);
     lv_obj_set_style_pad_all(card, 0, 0);
@@ -282,16 +288,20 @@ void cheer_ui_build(void) {
     s_text = lv_label_create(card);
     lv_label_set_text(s_text, "...");
     lv_obj_set_style_text_font(s_text, &cheer_font, 0);
-    lv_obj_set_width(s_text, 186);
+    lv_obj_set_width(s_text, CHEER_TEXT_LABEL_W);
     lv_obj_set_style_text_align(s_text, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(s_text, lv_color_hex(CARD_TEXT), 0);
     lv_obj_set_style_text_line_space(s_text, 8, 0);
     lv_label_set_long_mode(s_text, LV_LABEL_LONG_WRAP);
     lv_obj_center(s_text);
-    lv_obj_set_y(s_text, 96);   // recenters on every set_text (see below)
+    lv_obj_set_y(s_text, 96);   // placeholder: show_card centers for the
+                                // 1-3 line texts (boot card below)
 
+    // Left-aligned status line: the voltage label is right-aligned on the
+    // same rows (worst-case "4.44V" leaves its left edge at x=187), so the
+    // budget is 187 - 14 - 4 = 169 px (pinned by test_cheer_ui_budget.c).
     s_hist = text_label(scr, "", &lv_font_montserrat_14, CARD_MUTED);
-    lv_obj_align(s_hist, LV_ALIGN_TOP_MID, 0, 28);
+    lv_obj_set_pos(s_hist, 14, 28);
     // Bottom column: three lines vertically centered on the lantern body
     // (lantern center y=264; line centers 244/266/288).
     s_aux = text_label(scr, "PRAISE 0", &lv_font_montserrat_14, CREAM);
@@ -304,7 +314,7 @@ void cheer_ui_build(void) {
     lv_obj_set_pos(s_hint2, 96, 280);
 
     lantern_build(scr);
-    lantern_apply(0);
+    lantern_apply(0, -1);
     picker_build(scr);
     (void)lv_timer_create(pulse_cb, 350, NULL);
     // 有缓存（深睡唤醒）先显睡前值，等首个 30 秒 tick 再取新读数；无缓存
@@ -333,16 +343,18 @@ void cheer_ui_build(void) {
 void cheer_ui_show_card(int idx, bool fav) {
     const cheer_card_t *c = &CHEER_CARDS[idx];
     if (fav) {
-        lv_label_set_text_fmt(s_chip, "%s FAV", GROUP_CHIPS[c->grp]);
+        lv_label_set_text_fmt(s_chip, "%s FAV", cheer_grp_chip(c->grp));
     } else {
-        lv_label_set_text(s_chip, GROUP_CHIPS[c->grp]);
+        lv_label_set_text(s_chip, cheer_grp_chip(c->grp));
     }
-    lv_obj_set_style_text_color(s_chip, lv_color_hex(GROUP_COLORS[c->grp]), 0);
+    lv_obj_set_style_text_color(s_chip,
+                                lv_color_hex(cheer_grp_color(c->grp)), 0);
     lv_label_set_text(s_text, c->text);
     lv_obj_center(s_text);   // recenter vertically for 1-3 line texts
 }
 
 void cheer_ui_set_hist(const char *txt) {
+    // Top-left status line (x=14): history position, mode markers, hints.
     lv_label_set_text(s_hist, txt ? txt : "");
 }
 
@@ -353,28 +365,38 @@ void cheer_ui_set_hint(const char *top, const char *bottom) {
 
 void cheer_ui_set_scene(int scene) {
     if (scene > 0 && scene <= CHEER_GRP_COUNT) {
-        lv_label_set_text_fmt(s_scene, "SCENE: %s",
-                              GROUP_CHIPS[scene - 1]);
+        lv_label_set_text_fmt(s_scene, "SCENE: %s", cheer_grp_chip(scene - 1));
     } else {
         lv_label_set_text(s_scene, "");
     }
 }
 
 void cheer_ui_set_progress(uint32_t count) {
-    int stage = cheer_stage_of(count);
-    if (stage >= CHEER_STAGE_COUNT - 1) {
-        lv_label_set_text_fmt(s_aux, "PRAISE %lu · MAX",
-                              (unsigned long)count);
-    } else {
-        lv_label_set_text_fmt(s_aux, "PRAISE %lu / %lu",
-                              (unsigned long)count,
-                              (unsigned long)cheer_stage_floor(stage + 1));
-    }
-    lantern_apply(stage);
+    // Text comes from cheer_status_progress (pure, pixel-tested): five
+    // digit counts drop the "- MAX" suffix to stay inside the aux column.
+    char line[32];
+    cheer_status_progress(line, sizeof(line), count);
+    lv_label_set_text(s_aux, line);
+    lantern_apply(cheer_stage_of(count), cheer_glow_tier_of(count));
 }
 
 void cheer_ui_set_battery(int soc) {
     battery_apply(soc, bsp_battery_mv());
+}
+
+// Labels the open panel would collide with (panel spans x 40..199,
+// y 34..304): the status line (y 28..44), the voltage (y 30..46) and the
+// bottom text column (its right part sticks out beside the panel). The
+// title, scene tag and battery percent stay visible above y=34.
+static void picker_hide_collisions(bool hide) {
+    lv_obj_t *labels[] = { s_hist, s_volt, s_aux, s_hint1, s_hint2 };
+    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+        if (hide) {
+            lv_obj_add_flag(labels[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(labels[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
 }
 
 void cheer_ui_picker_open(int selected) {
@@ -382,6 +404,7 @@ void cheer_ui_picker_open(int selected) {
     if (selected < 0 || selected >= PICKER_ROW_COUNT) selected = PICKER_ROW_ALL;
     s_pick_sel = selected;
     picker_apply();
+    picker_hide_collisions(true);
     lv_obj_remove_flag(s_picker, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_picker);
     s_pick_open = true;
@@ -390,6 +413,7 @@ void cheer_ui_picker_open(int selected) {
 void cheer_ui_picker_close(void) {
     if (!s_pick_open) return;
     lv_obj_add_flag(s_picker, LV_OBJ_FLAG_HIDDEN);
+    picker_hide_collisions(false);
     s_pick_open = false;
 }
 

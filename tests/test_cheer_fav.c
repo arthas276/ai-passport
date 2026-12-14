@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "cheer_cards.h"
 #include "cheer_fav.h"
 
 int main(void) {
@@ -46,6 +47,15 @@ int main(void) {
     g.count = 9;
     assert(cheer_fav_deserialize(&g, blob, len));
     assert(g.count == 2 && g.items[0] == 10 && g.items[1] == 30);
+    // Out-of-range indices (stale/corrupt blob) are dropped: the valid
+    // entries survive, the bad one must not become a card lookup.
+    const uint16_t past = (uint16_t)(CHEER_CARD_COUNT + 7);
+    uint8_t stale[6] = { 1, 0,
+                         (uint8_t)(past & 0xFF), (uint8_t)(past >> 8),
+                         5, 0 };
+    cheer_fav_t h = { 0 };
+    assert(cheer_fav_deserialize(&h, stale, sizeof(stale)));
+    assert(h.count == 2 && h.items[0] == 1 && h.items[1] == 5);
     // Short buffer: refuses without writing garbage.
     assert(cheer_fav_serialize(&f, blob, 1) == 0);
     // Malformed: odd length / oversize clear the list and fail.

@@ -10,6 +10,7 @@ typedef struct {
     uint8_t scene;      // v1.3 scene pick: 0 = ALL, 1..CHEER_GRP_COUNT ("sc")
     uint32_t fav_hw;    // v1.3 celebrated favorite-milestone high-water ("fm")
     cheer_fav_t fav;    // v1.3 favorite cards, u16 LE blob ("fv")
+    uint8_t mute;       // v1.4 audio mute switch: exactly 1 = muted ("mu")
 } cheer_save_t;
 
 // Load progress; on any failure fills defaults (fresh spirit). Never fails.

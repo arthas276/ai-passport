@@ -21,7 +21,9 @@ bool cheer_fav_toggle(cheer_fav_t *f, uint16_t idx);
 
 // Little-endian u16 blob for NVS; returns bytes written, 0 on short buffer.
 size_t cheer_fav_serialize(const cheer_fav_t *f, uint8_t *out, size_t cap);
-// Inverse; on malformed input clears the list and returns false.
+// Inverse; on malformed input clears the list and returns false. A
+// well-formed blob with indices >= CHEER_CARD_COUNT (stale NVS data after
+// a library change) still succeeds; those entries are dropped.
 bool cheer_fav_deserialize(cheer_fav_t *f, const uint8_t *in, size_t len);
 
 // Highest celebrated multiple of 10 <= count (0 below 10). Milestone events

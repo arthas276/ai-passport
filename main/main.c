@@ -1,16 +1,23 @@
 // main/main.c — CHEER 夸夸精灵:初始化 + 按键分发 + 抽卡循环。
 //
-// 按键语义(v1.3,全局统一):
-//   OK 单击     抽一张夸夸卡(风铃音高随成长阶段;跨阶段加庆祝和弦)
+// 按键语义(v1.4,全局统一):
+//   OK 单击     抽一张夸夸卡(风铃音高随成长阶段;跨阶段加庆祝和弦,
+//              跨光辉阶段奏光辉上行音组)
 //   UP/DOWN 单击 翻看抽取历史(最新在前,不发声不改计数)
 //   OK 长按     卡片屏:开场景选择器;翻历史时:收藏/取消收藏当前卡
+//   UP 长按     卡片屏(含翻历史):静音开关,立即存 NVS;解除时奏一声
+//              当前阶段风铃,开启时无声;选择器/收藏页内无效
 //   选择器内    UP/DOWN 移动,OK 确认,OK 长按取消;FAVS 行进收藏浏览
+//   收藏页内    UP/DOWN 翻看,OK 抽新卡退出;OK 长按取消收藏当前张
+//              (空收藏页:OK 长按改开场景选择器)
 #include <string.h>
 
 #include "cheer.h"
 #include "cheer_audio.h"
 #include "cheer_cards.h"
 #include "cheer_fav.h"
+#include "cheer_glow.h"
+#include "cheer_status.h"
 #include "cheer_store.h"
 #include "cheer_ui.h"
 
@@ -82,9 +89,25 @@ static void bag_apply(void) {
     }
 }
 
+// Render one resting status line via cheer_status_render: the single
+// formatting point for every line on the top status label.
+static void render_status(char *line, size_t cap, cheer_view_t view,
+                          int view_pos, int total, bool fav) {
+    const cheer_status_in_t in = {
+        .praise = s_save.praise,
+        .view = view_pos,
+        .total = total,
+        .fav = fav,
+        .muted = s_save.mute != 0,
+    };
+    cheer_status_render(line, cap, view, &in);
+}
+
 static void set_card_chrome(void) {
     s_mode = MODE_CARD;
-    cheer_ui_set_hist("UP/DN HISTORY");
+    char line[32];
+    render_status(line, sizeof(line), CHEER_VIEW_LIVE, 0, 0, false);
+    cheer_ui_set_hist(line);
     cheer_ui_set_hint("OK PRAISE", "OKL SCENE");
 }
 
@@ -95,17 +118,37 @@ static void do_draw(void) {
     s_save.praise++;
     const int stage = cheer_stage_of(s_save.praise);
     const bool stage_up = stage > cheer_stage_of(before);
+    const int tier = cheer_glow_tier_of(s_save.praise);
+    const bool glow_up = tier > cheer_glow_tier_of(before);
     hist_push(idx);
     s_view = 0;
     cheer_store_save(&s_save);
-    cheer_audio_play_chime(stage_up, stage);
+    if (!s_save.mute) {
+        if (glow_up) {
+            cheer_audio_play_glow(stage);
+        } else {
+            cheer_audio_play_chime(stage_up, stage);
+        }
+    }
     set_card_chrome();
     cheer_ui_show_card(idx, cheer_fav_has(&s_save.fav, (uint16_t)idx));
     cheer_ui_set_progress(s_save.praise);
     cheer_ui_set_battery(bsp_battery_soc());
+    if (glow_up) {
+        char event[16];
+        char flash[32];
+        snprintf(event, sizeof(event), "%s GLOW!",
+                 CHEER_GLOW_TIERS[tier].name);
+        cheer_status_flash(flash, sizeof(flash), event);
+        cheer_ui_set_hist(flash);
+    }
     ESP_LOGI(TAG, "praise %lu (card %d, scene %u%s)",
              (unsigned long)s_save.praise, idx, s_save.scene,
              stage_up ? ", stage up" : "");
+    if (glow_up) {
+        ESP_LOGI(TAG, "glow tier %d (%s) at praise %lu", tier,
+                 CHEER_GLOW_TIERS[tier].name, (unsigned long)s_save.praise);
+    }
 }
 
 static void do_browse(int dir) {
@@ -117,16 +160,18 @@ static void do_browse(int dir) {
     int idx = s_hist[s_hist_len - 1 - v];
     const bool fav = cheer_fav_has(&s_save.fav, (uint16_t)idx);
     cheer_ui_show_card(idx, fav);
+    char line[32];
     if (v == 0) {
-        cheer_ui_set_hist("");
+        // Back on the newest card: the live line, never an empty label
+        // (clamped DOWN on the live card / one-card history lands here too).
+        render_status(line, sizeof(line), CHEER_VIEW_LIVE, 0, 0, false);
         cheer_ui_set_hint("OK PRAISE", "OKL SCENE");
     } else {
-        char line[24];
-        snprintf(line, sizeof(line), "-%d/%d%s", v, s_hist_len,
-                 fav ? " FAV" : "");
-        cheer_ui_set_hist(line);
+        render_status(line, sizeof(line), CHEER_VIEW_BROWSE, v, s_hist_len,
+                      fav);
         cheer_ui_set_hint("OK NEW", "OKL FAV");
     }
+    cheer_ui_set_hist(line);
 }
 
 static void fav_toggle_current(void) {
@@ -138,16 +183,20 @@ static void fav_toggle_current(void) {
     if (milestone) s_save.fav_hw = m;
     cheer_store_save(&s_save);
     cheer_ui_show_card((int)idx, added);
-    char line[24];
-    snprintf(line, sizeof(line), "-%d/%d%s", s_view, s_hist_len,
-             added ? " FAV" : "");
+    char line[32];
+    render_status(line, sizeof(line), CHEER_VIEW_BROWSE, s_view, s_hist_len,
+                  added);
     cheer_ui_set_hist(line);
     if (milestone) {
-        char flash[20];
-        snprintf(flash, sizeof(flash), "FAV %lu SAVED!",
+        char event[24];
+        char flash[32];
+        snprintf(event, sizeof(event), "FAV %lu SAVED!",
                  (unsigned long)s_save.fav.count);
+        cheer_status_flash(flash, sizeof(flash), event);
         cheer_ui_set_hist(flash);
-        cheer_audio_play_chime(true, cheer_stage_of(s_save.praise));
+        if (!s_save.mute) {
+            cheer_audio_play_chime(true, cheer_stage_of(s_save.praise));
+        }
     }
     ESP_LOGI(TAG, "fav %s card %u (%u favs%s)", added ? "+" : "-", idx,
              s_save.fav.count, milestone ? ", milestone" : "");
@@ -155,7 +204,11 @@ static void fav_toggle_current(void) {
 
 static void favs_show(int v) {
     if (s_save.fav.count == 0) {
-        cheer_ui_set_hist("NO FAVS");
+        // NO FAVS is a resting line of the favorites browser (it keeps the
+        // mute suffix, unlike event flashes).
+        char line[32];
+        render_status(line, sizeof(line), CHEER_VIEW_FAVS, 0, 0, false);
+        cheer_ui_set_hist(line);
         cheer_ui_set_hint("OK NEW", "OKL SCENE");
         return;
     }
@@ -164,8 +217,9 @@ static void favs_show(int v) {
     s_view = v;
     const uint16_t idx = s_save.fav.items[s_save.fav.count - 1 - v];
     cheer_ui_show_card((int)idx, true);
-    char line[20];
-    snprintf(line, sizeof(line), "F%d/%u", v + 1, s_save.fav.count);
+    char line[24];
+    render_status(line, sizeof(line), CHEER_VIEW_FAVS, v,
+                  (int)s_save.fav.count, false);
     cheer_ui_set_hist(line);
     cheer_ui_set_hint("OK NEW", "OKL UNFAV");
 }
@@ -189,6 +243,31 @@ static void favs_unfav_current(void) {
 static void picker_open(void) {
     s_mode = MODE_PICKER;
     cheer_ui_picker_open((int)s_save.scene);   // row == scene, 0 = ALL
+}
+
+// v1.4 mute switch: card screen only (UP long-press). Persist immediately;
+// unmuting answers with one draw chime for the current stage. The status
+// line re-renders so the MUTED suffix never goes stale.
+static void mute_toggle(void) {
+    s_save.mute = s_save.mute ? 0u : 1u;
+    cheer_store_save(&s_save);
+    cheer_audio_set_mute(s_save.mute != 0);
+    if (s_save.mute) {
+        ESP_LOGI(TAG, "mute on");
+    } else {
+        ESP_LOGI(TAG, "mute off");
+        cheer_audio_play_chime(false, cheer_stage_of(s_save.praise));
+    }
+    if (s_view > 0 && s_hist_len > 0) {
+        const int idx = s_hist[s_hist_len - 1 - s_view];
+        char line[32];
+        render_status(line, sizeof(line), CHEER_VIEW_BROWSE, s_view,
+                      s_hist_len,
+                      cheer_fav_has(&s_save.fav, (uint16_t)idx));
+        cheer_ui_set_hist(line);
+    } else {
+        set_card_chrome();
+    }
 }
 
 static void picker_cancel(void) {
@@ -231,11 +310,16 @@ static void process_input(const input_event_t *input) {
         if (input->btn == BSP_BTN_UP && click) favs_browse(1);
         else if (input->btn == BSP_BTN_DOWN && click) favs_browse(-1);
         else if (input->btn == BSP_BTN_OK && click) do_draw();
-        else if (input->btn == BSP_BTN_OK && longp) favs_unfav_current();
+        else if (input->btn == BSP_BTN_OK && longp) {
+            // empty page: no card to unfavorite - open the picker instead
+            if (s_save.fav.count == 0) picker_open();
+            else favs_unfav_current();
+        }
     } else {
         if (input->btn == BSP_BTN_OK && click) do_draw();
         else if (input->btn == BSP_BTN_UP && click) do_browse(1);
         else if (input->btn == BSP_BTN_DOWN && click) do_browse(-1);
+        else if (input->btn == BSP_BTN_UP && longp) mute_toggle();
         else if (input->btn == BSP_BTN_OK && longp) {
             if (s_view > 0) fav_toggle_current();
             else picker_open();
@@ -378,6 +462,7 @@ void app_main(void) {
 
     if (audio_ok) {
         cheer_audio_init();
+        cheer_audio_set_mute(s_save.mute != 0);   // honor persisted mute
     }
 
     if (bsp_lvgl_lock(1000)) {
@@ -391,6 +476,6 @@ void app_main(void) {
     // 首帧已上屏后才点亮背光:消除唤醒时"白屏一小会儿"(背光先于绘制亮起)。
     bsp_display_backlight(100);
 
-    ESP_LOGI(TAG, "CHEER ready (praise %lu, audio %d)",
-             (unsigned long)s_save.praise, audio_ok);
+    ESP_LOGI(TAG, "CHEER ready (praise %lu, audio %d, mute %d)",
+             (unsigned long)s_save.praise, audio_ok, s_save.mute);
 }

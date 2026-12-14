@@ -112,3 +112,15 @@ int cheer_chime_notes(int stage, bool fanfare, uint8_t *out, int cap) {
     }
     return n;
 }
+
+int cheer_chime_glow_notes(int stage, uint8_t *out, int cap) {
+    if (!out || cap < 6) return 0;
+    // Rising scale, distinct from the 5-note arpeggio fanfare; the top
+    // note matches the fanfare's (r+16) so both stay in the same band.
+    static const uint8_t steps[6] = { 4, 6, 8, 11, 13, 16 };
+    uint8_t r = cheer_chime_root(stage);
+    for (int i = 0; i < 6; i++) {
+        out[i] = (uint8_t)(r + steps[i]);
+    }
+    return 6;
+}

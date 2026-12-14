@@ -10,7 +10,7 @@ void cheer_ui_build(void);
 // Show card `idx` (v1.3: `fav` appends a FAV mark to the group chip).
 void cheer_ui_show_card(int idx, bool fav);
 
-// Top-center status line (history position, mode markers, hints).
+// Top-left status line at x=14 (history position, mode markers, hints).
 void cheer_ui_set_hist(const char *txt);
 
 // Bottom hint pair (dynamic per mode; NULL keeps the current line).
