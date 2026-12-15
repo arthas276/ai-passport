@@ -74,10 +74,9 @@ Behavior details and the full feature contract live in
 
 ## Release
 
-- Latest published release: v2.1 (community revision 6065, approved
-  2026-11-18).
-- This branch carries the v2.2 work (SCALE and CADENCE listening modes, the
-  animated home screen, the accuracy page, the post-LEGEND tiers and the
-  louder dictation playback); it passed the device test on 2026-12-15 (see
-  the verification record in the PRD) and the community release is in
-  preparation.
+- Latest published release: v2.2 (community revision 8591, approved
+  2026-12-15; v2.1 was revision 6065).
+- v2.2 adds the SCALE and CADENCE listening modes, the animated home
+  screen, the accuracy page, the post-LEGEND tiers and the louder
+  dictation playback; it passed the device test on 2026-12-15 (see the
+  verification record in the PRD).

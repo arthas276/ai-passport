@@ -681,7 +681,14 @@ gcc -std=c11 -Wall -Wextra -Werror. Registered in tools/validate.sh
   heap at HOME is about 200.9 KB at boot and settles about 8 KB lower
   after the first uses of SING, SIGHTSING, RHYTHM and DICTATION (one-time
   allocations; repeated entries in the soak did not lower it further).
-  The published image will be recorded here once it has been flashed.
+  Release: submitted as community revision 8591 on 2026-12-15 and
+  approved the same day (machine review). The submitted image
+  `EAR-2.2-183ab3b.bin` (982,176 bytes, the merged image, byte-identical
+  to the full.bin of the release build archive) was flashed on device on
+  2026-12-15 (23:29 local time) as a segmented flash (bootloader,
+  partition table and application at their own addresses, so the save
+  was kept); the boot log showed app version 183ab3b, a clean
+  "EAR BUDDY ready (183ab3b)" line and no errors.
 
 ## 10. AI Default Decisions (for user review tomorrow)
 

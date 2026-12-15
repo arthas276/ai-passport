@@ -468,7 +468,11 @@ tests/test_ear_model.c / test_ear_seq.c / test_ear_pet.c / test_ear_stats.c
   和弦 5 级、十次答错与重播，以及约 25 次切屏（含播放中途退出），没有任何 panic。
   主页空闲堆内存开机约 200.9 KB，首次使用 SING、SIGHTSING、RHYTHM、DICTATION 后
   下降约 8 KB 并稳定（一次性分配；压力测试里反复进入不再下降）。
-  发布镜像刷写后在此补记。
+  发布：2026-12-15 提交为社区修订 8591，当天过审（机器审核）。提交的镜像
+  `EAR-2.2-183ab3b.bin`（982,176 字节，合并镜像，与发布构建归档里的 full.bin
+  逐字节相同）已于 2026-12-15 23:29（本地时间）分段刷写到设备（bootloader、
+  分区表、应用各写各的地址，存档保留），开机日志显示 app 版本 183ab3b、
+  "EAR BUDDY ready (183ab3b)" 干净无报错。
 
 ## 8. AI 默认决策清单（供用户确认）
 
