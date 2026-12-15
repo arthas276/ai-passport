@@ -234,3 +234,16 @@ Build / Host tests / Device tests / Unverified reported separately. Device
 test needs only buttons and ears (no instrument); the battery calibration
 run has priority for the device today, so on-device verification may trail
 the build gate.
+
+## 8. Release Record
+
+- v1.4: published as community revision 8488 on 2026-12-15 (machine review,
+  about five minutes after submission). The published image
+  `CHEER-1.4-c771b62e.bin` (1,063,728 bytes) is byte-identical to the
+  merged image of the release build archive of commit `2c164a1`. It was
+  flashed on device on 2026-12-15 (23:45 local time) as a segmented flash
+  (bootloader, partition table and application at their own addresses) and
+  booted clean from a fresh state: `App version: 2c164a1`, `CHEER ready
+  (praise 0, audio 1, mute 0)`, no error lines. The owner then confirmed
+  the first screen, card draws, the 11-row scene picker with the three new
+  scenes, mute on and off, and history browsing.
