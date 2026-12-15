@@ -79,10 +79,18 @@ run_static_checks() {
         tests/test_ui_pixel_math.c main/ui_pixel_math.c \
         -o "${test_dir}/test_ui_pixel_math"
     "${test_dir}/test_ui_pixel_math"
-    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_ear_model.c main/ear_model.c         -o "${test_dir}/test_ear_model"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_ear_model.c main/ear_model.c main/ear_seq.c         -o "${test_dir}/test_ear_model"
     "${test_dir}/test_ear_model"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_ear_pet.c main/ear_pet.c         -o "${test_dir}/test_ear_pet"
     "${test_dir}/test_ear_pet"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_ear_fx_layout.c main/ear_fx_layout.c         -o "${test_dir}/test_ear_fx_layout"
+    "${test_dir}/test_ear_fx_layout"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain -Itests/lvgl_stubs tests/test_ear_fx.c main/ear_fx.c main/ear_fx_layout.c tests/lvgl_stubs/fake_lvgl.c -o "${test_dir}/test_ear_fx"
+    "${test_dir}/test_ear_fx"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_ear_stats.c main/ear_stats.c         -o "${test_dir}/test_ear_stats"
+    "${test_dir}/test_ear_stats"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain -Itests/nvs_stubs tests/test_ear_store.c main/ear_store.c tests/nvs_stubs/fake_nvs.c -o "${test_dir}/test_ear_store"
+    "${test_dir}/test_ear_store"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_ear_pitch.c main/ear_pitch.c -lm         -o "${test_dir}/test_ear_pitch"
     "${test_dir}/test_ear_pitch"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_ear_tone.c main/ear_tone.c -lm         -o "${test_dir}/test_ear_tone"
@@ -95,6 +103,8 @@ run_static_checks() {
     "${test_dir}/test_ear_vs"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_ear_rhythm.c main/ear_rhythm.c         -o "${test_dir}/test_ear_rhythm"
     "${test_dir}/test_ear_rhythm"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_ear_seq.c main/ear_seq.c main/ear_model.c         -o "${test_dir}/test_ear_seq"
+    "${test_dir}/test_ear_seq"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_demo_navigation.c main/demo_navigation.c \
         -o "${test_dir}/test_demo_navigation"
@@ -147,6 +157,9 @@ run_static_checks() {
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_deep_sleep_contract.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_key_wake_contract.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_hint_budget.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ear_ui_home.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ear_text_width.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ear_labels.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_repo.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_glyphs.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_firmware.py

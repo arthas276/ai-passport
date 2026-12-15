@@ -4,6 +4,7 @@
 #include "ear_audio.h"
 #include "ear_duet.h"
 #include "ear_rhythm.h"
+#include "ear_seq.h"
 #include "bsp_audio.h"
 #include "bsp_display.h" // not used here; events go through the queue
 #include "esp_log.h"
@@ -30,6 +31,7 @@ typedef struct {
     uint8_t kind;
     uint8_t dir;                     // interval direction (v1.6)
     uint8_t inv;                     // chord inversion rotation (v1.9 L5)
+    uint8_t level;                   // CMD_LISTEN sequence level (v2.2)
     float target_hz;
     float tol_cents;
     ear_duet_phrase_t phrase;        // CMD_DUET_PLAY payload (v1.3)
@@ -43,17 +45,23 @@ typedef struct {
     uint16_t beat_ms;                         // CMD_RHYTHM beat length
 } ear_job_t;
 
+// Playback jobs that end in PLAY_DONE reuse the EAR_AUDIO_DONE_* source
+// macros from ear_audio.h as their command codes, so the worker fills
+// ev.pct with the same constant the UI waits for (one shared definition).
 #define CMD_QUIT 0
-#define CMD_QUESTION 1
-#define CMD_TARGET 2
-#define CMD_CUE 3
+#define CMD_QUESTION EAR_AUDIO_DONE_QUESTION
+#define CMD_TARGET EAR_AUDIO_DONE_TARGET
+#define CMD_CUE EAR_AUDIO_DONE_CUE
 #define CMD_SING 4
 #define CMD_CANCEL_SING 5
 #define CMD_DUET_CAP 6
-#define CMD_DUET_PLAY 7
-#define CMD_MELODY 8
-#define CMD_RHYTHM 9
+#define CMD_DUET_PLAY EAR_AUDIO_DONE_DUET
+#define CMD_MELODY EAR_AUDIO_DONE_MELODY
+#define CMD_RHYTHM EAR_AUDIO_DONE_RHYTHM
+#define CMD_LISTEN EAR_AUDIO_DONE_LISTEN
+#define CMD_TEACH EAR_AUDIO_DONE_TEACH
 #define CUE_MAX_NOTES 8
+#define TEACH_PAUSE_MS 150   // silence between the wrong cue and the replay
 
 // Worker state. s_task/s_stopped follow the demo_audio.c ownership pattern:
 // the task stays alive after quit until it gives s_stopped; only the owner
@@ -102,16 +110,24 @@ static void play_gap(int ms) {
     }
 }
 
-// Render count notes simultaneously for ms milliseconds (chords, and
+// Render count notes simultaneously for ms milliseconds (chord, and
 // harmonic intervals since v1.6). amp is per-voice; the mixer saturates.
+// count is clamped to the voice array: a fourth voice written past a
+// three-voice array landed on this function's saved return address and
+// crashed the audio task (2026-12-15, first seventh-chord question at L5).
 static void play_together(const uint8_t *notes, int count, int ms, float amp) {
     ear_tone_voice_t vo[EAR_TONE_MAX_VOICES];
     int16_t tmp[CHUNK];
     static int16_t out[CHUNK];
+    if (count > EAR_TONE_MAX_VOICES) count = EAR_TONE_MAX_VOICES;
     int total = EAR_TONE_SR * ms / 1000u;
     for (int i = 0; i < count; i++) {
         ear_tone_start(&vo[i], ear_note_freq(notes[i]), amp, total);
     }
+    // An inverted seventh chord lifts two or three voices at once (see
+    // ear_tone_level_boost); the cap makes the lifted notes give way while
+    // voices at C4 and above keep their exact loudness.
+    ear_tone_cap_gains(vo, count, EAR_TONE_GAIN_CAP);
     int left = total;
     while (left > 0 && !s_cancel) {
         int n = left < CHUNK ? left : CHUNK;
@@ -216,7 +232,8 @@ static void run_sing(float target_hz, float tol_cents) {
 }
 
 // ---- duet (v1.3) ----
-static void post_play_done(void);   // defined below; duet playback ends with it
+static void post_play_done(uint8_t src);   // defined below; duet playback
+                                           // ends with it
 // Worker-owned transcription of the last capture; the UI reads it after
 // EAR_AUDIO_EV_DUET_PHRASE and it stays valid until the next capture.
 static ear_duet_phrase_t s_duet_phrase;
@@ -278,6 +295,11 @@ static void play_duet_pair(uint8_t melody, uint8_t harmony, int ms) {
                        total);
         voices = 3;
     }
+    // A low singer lifts the melody and the harmony (the octave double is
+    // always at C4 or above and is never lifted, see ear_tone_level_boost):
+    // the lift gives way before the mix would overshoot full scale, so no
+    // voice ends up quieter than it was before the lift existed.
+    ear_tone_cap_gains(vo, voices, EAR_TONE_GAIN_CAP);
     int left = total;
     while (left > 0 && !s_cancel) {
         int n = left < CHUNK ? left : CHUNK;
@@ -299,7 +321,7 @@ static void play_duet_pair(uint8_t melody, uint8_t harmony, int ms) {
 
 static void run_duet_play(const ear_job_t *job) {
     if (bsp_audio_set_format(EAR_TONE_SR, 16, 1) != ESP_OK) {
-        post_play_done();
+        post_play_done(EAR_AUDIO_DONE_DUET);
         return;
     }
     bsp_audio_set_volume(s_volume);
@@ -318,15 +340,20 @@ static void run_duet_play(const ear_job_t *job) {
         play_duet_pair(p->notes[i].midi, job->harmony[i], ms);
         if (i + 1 < p->count) play_gap(DUET_GAP_MS);
     }
-    post_play_done();
+    post_play_done(EAR_AUDIO_DONE_DUET);
 }
 
 // ---- dictation (v1.4) ----
 // Melody playback at uniform tempo: one DUET_NOTE tick per note keeps
 // the pet hopping in time (same event the duet playback uses).
+// Melody notes (dictation) are short (360-560 ms) next to the 650 ms quiz
+// tones and the 950 ms SING target (sightsing only plays that start note),
+// so at the quiz amplitude they sounded quiet on the device (2026-12-15):
+// play them a little louder.
+#define MELODY_AMP 1.2f
 static void run_melody(const ear_job_t *job) {
     if (bsp_audio_set_format(EAR_TONE_SR, 16, 1) != ESP_OK) {
-        post_play_done();
+        post_play_done(EAR_AUDIO_DONE_MELODY);
         return;
     }
     bsp_audio_set_volume(s_volume);
@@ -339,10 +366,64 @@ static void run_melody(const ear_job_t *job) {
             .kind = EAR_AUDIO_EV_DUET_NOTE, .pct = (uint8_t)(i + 1),
         };
         xQueueSend(s_event_q, &ev, 0);
-        play_note(job->mnotes[i], ms, 0.9f);
+        play_note(job->mnotes[i], ms, MELODY_AMP);
         if (i + 1 < n) play_gap(EAR_DICTATION_GAP_MS);
     }
-    post_play_done();
+    post_play_done(EAR_AUDIO_DONE_MELODY);
+}
+
+// ---- listen modes (v2.2) ----
+// One SCALE run or CADENCE progression: ear_seq_build lays out the steps
+// (a step is a single scale note or a 3-note chord), play_together renders
+// each one (1 note = a 1-voice chord). Scales play hotter per voice than
+// cadence chords so single notes stay audible on the small speaker.
+// Tone format must already be set by the caller (the teach job plays the
+// same steps behind the wrong cue without a second format switch).
+static void play_listen_steps(uint8_t kind_idx, uint8_t root, ear_dir_t dir,
+                              uint8_t level) {
+    ear_seq_step_t steps[EAR_SEQ_MAX_STEPS];
+    uint8_t n = ear_seq_build((ear_kind_t)kind_idx, root, dir, level, steps);
+    uint16_t step_ms = 0, gap_ms = 0;
+    ear_seq_timing((ear_kind_t)kind_idx, &step_ms, &gap_ms);
+    float amp = (ear_kind_cat((ear_kind_t)kind_idx) == EAR_CAT_CADENCE)
+                    ? 0.55f : 0.9f;
+    ESP_LOGI(TAG, "listen: kind=%u steps=%u %ums", (unsigned)kind_idx,
+             (unsigned)n, (unsigned)step_ms);
+    for (uint8_t i = 0; i < n && !s_cancel; i++) {
+        play_together(steps[i].midi, steps[i].n, step_ms, amp);
+        if (i + 1 < n) play_gap(gap_ms);
+    }
+}
+
+static void run_listen(const ear_job_t *job) {
+    if (bsp_audio_set_format(EAR_TONE_SR, 16, 1) != ESP_OK) {
+        post_play_done(EAR_AUDIO_DONE_LISTEN);
+        return;
+    }
+    bsp_audio_set_volume(s_volume);
+    play_listen_steps(job->kind, job->root, (ear_dir_t)job->dir, job->level);
+    post_play_done(EAR_AUDIO_DONE_LISTEN);
+}
+
+// ---- teach (v2.2) ----
+// The wrong-answer replay as ONE job: wrong cue, short pause, question
+// again. One PLAY_DONE (TEACH) at the end - the UI advances only after the
+// player has heard the missed question a second time (the old two-job
+// order made the cue's PLAY_DONE swap the question mid-replay).
+static void run_teach(const ear_job_t *job) {
+    if (bsp_audio_set_format(EAR_TONE_SR, 16, 1) == ESP_OK) {
+        bsp_audio_set_volume(s_volume);
+        play_cue(EAR_CUE_WRONG);
+        play_gap(TEACH_PAUSE_MS);
+        ear_kind_cat_t cat = ear_kind_cat((ear_kind_t)job->kind);
+        if (cat == EAR_CAT_SCALE || cat == EAR_CAT_CADENCE) {
+            play_listen_steps(job->kind, job->root, (ear_dir_t)job->dir,
+                              job->level);
+        } else {
+            play_question(job->root, job->kind, job->dir, job->inv);
+        }
+    }
+    post_play_done(EAR_AUDIO_DONE_TEACH);
 }
 
 // ---- rhythm (v1.8) ----
@@ -352,7 +433,7 @@ static void run_melody(const ear_job_t *job) {
 #define RHY_TICK_MS 40
 static void run_rhythm(const ear_job_t *job) {
     if (bsp_audio_set_format(EAR_TONE_SR, 16, 1) != ESP_OK) {
-        post_play_done();
+        post_play_done(EAR_AUDIO_DONE_RHYTHM);
         return;
     }
     bsp_audio_set_volume(s_volume);
@@ -386,13 +467,15 @@ static void run_rhythm(const ear_job_t *job) {
     if (!s_cancel && pos < (uint32_t)beat * 4u) {
         play_gap((int)((uint32_t)beat * 4u - pos));   // fill to the bar end
     }
-    post_play_done();
+    post_play_done(EAR_AUDIO_DONE_RHYTHM);
 }
 
 // Post PLAY_DONE to the app (unless the event queue is full - UI polls the
 // screen state, a dropped event would stall the flow, so this must send).
-static void post_play_done(void) {
-    ear_audio_event_t ev = { .kind = EAR_AUDIO_EV_PLAY_DONE };
+// src = EAR_AUDIO_DONE_* source id, carried in ev.pct so the UI knows which
+// playback ended.
+static void post_play_done(uint8_t src) {
+    ear_audio_event_t ev = { .kind = EAR_AUDIO_EV_PLAY_DONE, .pct = src };
     xQueueSend(s_event_q, &ev, pdMS_TO_TICKS(200));
 }
 // Worker main loop: drain jobs, one sound/sing at a time.
@@ -408,14 +491,14 @@ static void audio_task(void *arg) {
                 bsp_audio_set_volume(s_volume);
                 play_question(job.root, job.kind, job.dir, job.inv);
             }
-            post_play_done();
+            post_play_done(EAR_AUDIO_DONE_QUESTION);
             break;
         case CMD_TARGET:
             if (bsp_audio_set_format(EAR_TONE_SR, 16, 1) == ESP_OK) {
                 bsp_audio_set_volume(s_volume);
                 play_note(job.root, TARGET_MS, 0.9f);
             }
-            post_play_done();
+            post_play_done(EAR_AUDIO_DONE_TARGET);
             break;
         case CMD_CUE: {
             // job.root carries the cue id (0 correct / 1 wrong / 2 evolve /
@@ -428,7 +511,7 @@ static void audio_task(void *arg) {
                 bsp_audio_set_volume(s_volume);
                 play_cue(CUES[id]);
             }
-            post_play_done();
+            post_play_done(EAR_AUDIO_DONE_CUE);
             break;
         }
         case CMD_SING:
@@ -447,6 +530,12 @@ static void audio_task(void *arg) {
             break;
         case CMD_RHYTHM:
             run_rhythm(&job);
+            break;
+        case CMD_LISTEN:
+            run_listen(&job);
+            break;
+        case CMD_TEACH:
+            run_teach(&job);
             break;
         case CMD_QUIT:
             xSemaphoreGive(s_stopped);
@@ -491,6 +580,27 @@ void ear_audio_play_question(uint8_t root_midi, ear_kind_t kind,
     ear_job_t job = {
         .cmd = CMD_QUESTION, .root = root_midi, .kind = (uint8_t)kind,
         .dir = (uint8_t)dir, .inv = inv,
+    };
+    xQueueSend(s_job_q, &job, 0);   // drop when busy: UI re-issues
+}
+
+void ear_audio_play_listen(uint8_t root_midi, ear_kind_t kind, ear_dir_t dir,
+                           uint8_t level) {
+    ear_job_t job = {
+        .cmd = CMD_LISTEN, .root = root_midi, .kind = (uint8_t)kind,
+        .dir = (uint8_t)dir, .level = level,
+    };
+    xQueueSend(s_job_q, &job, 0);   // drop when busy: UI re-issues
+}
+
+// One teach job = wrong cue + pause + question replay (see the header).
+// inv applies to chords, level to the listen-mode sequence plan; the unused
+// parameter of the family at hand is simply carried along.
+void ear_audio_play_teach(uint8_t root_midi, ear_kind_t kind, ear_dir_t dir,
+                          uint8_t inv, uint8_t level) {
+    ear_job_t job = {
+        .cmd = CMD_TEACH, .root = root_midi, .kind = (uint8_t)kind,
+        .dir = (uint8_t)dir, .inv = inv, .level = level,
     };
     xQueueSend(s_job_q, &job, 0);   // drop when busy: UI re-issues
 }
@@ -559,6 +669,20 @@ void ear_audio_play_rhythm(uint16_t onsets, uint16_t beat_ms) {
 // only checks s_cancel between frames. Direct volatile write from UI context.
 void ear_audio_sing_cancel(void) {
     s_cancel = true;
+}
+
+// Abort the in-flight playback and drop every still-queued playback job.
+// Order matters: s_cancel FIRST, then xQueueReset. The reset only removes
+// jobs still waiting in the queue - the job the worker is already inside
+// stops only through s_cancel (every render/gap loop checks it between
+// chunks). Resetting first would empty the backlog but leave the current
+// sound playing to its end. The reset is additionally skipped when s_job_q
+// is still NULL (ear_audio_init failed): xQueueReset would assert.
+void ear_audio_stop_all(void) {
+    s_cancel = true;
+    if (s_job_q) {
+        xQueueReset(s_job_q);
+    }
 }
 
 // Apply a new volume (0-100) for subsequent jobs; also live-applies to the

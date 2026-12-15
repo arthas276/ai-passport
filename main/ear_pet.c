@@ -1,5 +1,6 @@
 // ear_pet.c - XP -> stage mapping and progress helpers. PURE C.
 #include "ear_game.h"
+#include <stdio.h>
 
 // Cumulative XP thresholds, indexed by stage (stage 0 = Egg starts at 0).
 static const uint32_t STAGE_XP[EAR_STAGE_COUNT] = {
@@ -35,6 +36,76 @@ uint32_t ear_pet_stage_ceiling(uint32_t xp) {
     ear_stage_t st = ear_pet_stage(xp);
     if ((int)st >= (int)EAR_STAGE_LEGEND) return STAGE_XP[st];   // v1.7
     return STAGE_XP[st + 1];
+}
+
+// ---------------------------------------------------------------------------
+// v2.2: post-LEGEND tiers (LEGEND II..V) + the HOME XP line
+// ---------------------------------------------------------------------------
+// Tier floors (tier N is reached AT TIER_XP[N-1]); kept separate from the
+// stage ladder so the stage helpers stay untouched.
+static const uint32_t TIER_XP[] = {
+    EAR_XP_TIER1, EAR_XP_TIER2, EAR_XP_TIER3, EAR_XP_TIER4,
+};
+#define EAR_TIER_COUNT (sizeof(TIER_XP) / sizeof(TIER_XP[0]))
+
+static const char *const TIER_NAMES[] = {
+    "LEGEND II", "LEGEND III", "LEGEND IV", "LEGEND V",
+};
+
+uint8_t ear_pet_tier(uint32_t xp) {
+    uint8_t t = 0;
+    for (size_t i = 0; i < EAR_TIER_COUNT; i++) {
+        if (xp >= TIER_XP[i]) t = (uint8_t)(i + 1);
+    }
+    return t;
+}
+
+// Unified stage + tier ladder, monotonic; index 0 is the Egg floor.
+static const uint32_t RANK_XP[] = {
+    0, EAR_XP_HATCHLING, EAR_XP_CHICK, EAR_XP_FLEDGLING, EAR_XP_SONGBIRD,
+    EAR_XP_VIRTUOSO, EAR_XP_MASTER, EAR_XP_LEGEND,
+    EAR_XP_TIER1, EAR_XP_TIER2, EAR_XP_TIER3, EAR_XP_TIER4,
+};
+#define EAR_RANK_COUNT (sizeof(RANK_XP) / sizeof(RANK_XP[0]))
+
+// Index of the largest rung <= xp (index 0 always qualifies).
+static size_t rank_index(uint32_t xp) {
+    size_t i = 0;
+    for (size_t k = 1; k < EAR_RANK_COUNT; k++) {
+        if (xp >= RANK_XP[k]) i = k; else break;
+    }
+    return i;
+}
+
+const char *ear_pet_rank_name(uint32_t xp) {
+    uint8_t t = ear_pet_tier(xp);
+    if (t == 0) return ear_pet_stage_name(ear_pet_stage(xp));
+    return TIER_NAMES[t - 1];
+}
+
+uint32_t ear_pet_rank_floor(uint32_t xp) {
+    return RANK_XP[rank_index(xp)];
+}
+
+uint32_t ear_pet_rank_ceiling(uint32_t xp) {
+    size_t i = rank_index(xp);
+    if (i == EAR_RANK_COUNT - 1) return RANK_XP[i];   // LEGEND V: bar full
+    return RANK_XP[i + 1];
+}
+
+int ear_pet_xp_line(char *out, size_t cap, uint32_t xp) {
+    if (xp < EAR_XP_LEGEND) {   // stage growth: format unchanged
+        return snprintf(out, cap, "XP %lu  next %lu", (unsigned long)xp,
+                        (unsigned long)ear_pet_xp_to_next(xp));
+    }
+    if (xp >= EAR_XP_TIER4) {   // final rank: nothing left to unlock
+        return snprintf(out, cap, "XP %lu  LEGEND V MAX", (unsigned long)xp);
+    }
+    // Tiers 1600..3199: show the NEXT rank and its floor. In this range
+    // ear_pet_tier(xp) == 0-based index of the next tier.
+    uint8_t t = ear_pet_tier(xp);
+    return snprintf(out, cap, "XP %lu  %s %lu", (unsigned long)xp,
+                    TIER_NAMES[t], (unsigned long)TIER_XP[t]);
 }
 
 // ---------------------------------------------------------------------------

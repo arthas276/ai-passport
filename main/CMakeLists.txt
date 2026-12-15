@@ -2,6 +2,7 @@ idf_component_register(
     SRCS "main.c"
          "ear_model.c"
          "ear_pet.c"
+         "ear_stats.c"
          "ear_pitch.c"
          "ear_duet.c"
          "ear_dictation.c"
@@ -11,7 +12,10 @@ idf_component_register(
          "ear_assets.c"
          "ear_store.c"
          "ear_audio.c"
+         "ear_seq.c"
+         "ear_fx_layout.c"
+         "ear_fx.c"
          "ear_ui.c"
     INCLUDE_DIRS "."
-    REQUIRES bsp nvs_flash esp_timer
+    REQUIRES bsp nvs_flash esp_timer esp_app_format
 )

@@ -16,6 +16,11 @@ void ear_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t ev);
 // Audio worker event (call under bsp_lvgl_lock).
 void ear_ui_handle_audio(ear_audio_event_t *ev);
 
+// One-line save summary for the boot log (v2.2): "xp=... ilvl=... clvl=...
+// scl=... cdl=... miss=..." from the store contents. Call after
+// ear_ui_init; the caller owns the buffer.
+void ear_ui_state_line(char *out, size_t n);
+
 // Advance event: posted by UI timers as a deferred "next question" trigger.
 // Reserved kind so main.c can unwrap it.
 #define EAR_UI_EV_ADVANCE 0x100

@@ -23,9 +23,25 @@ typedef struct {
     float hz;       // EV_PITCH: detected f0 (0 = unvoiced)
     float cents;    // EV_PITCH: octave-equivalent deviation from target
     float conf;     // ear_pitch_detect confidence
-    uint8_t pct;    // sing attempt progress 0..100 (time or hold)
+    uint8_t pct;    // sing attempt progress 0..100 (time or hold);
+                    // EV_PLAY_DONE: EAR_AUDIO_DONE_* source id instead
     int8_t oct;     // EV_PITCH: folded octaves (0 = same octave, -1 = low)
 } ear_audio_event_t;
+
+// ---- PLAY_DONE sources (v2.2) ----
+// Every EAR_AUDIO_EV_PLAY_DONE carries the kind of playback that ended in
+// ev.pct, so the UI can wait for a specific one (e.g. advance only after
+// the wrong-answer teach replay) and ignore unrelated or truncated
+// playbacks. Values are shared with the worker: ear_audio.c derives its
+// CMD_* job codes from these macros, so the two can never drift apart.
+#define EAR_AUDIO_DONE_QUESTION 1   // interval/chord question playback
+#define EAR_AUDIO_DONE_TARGET   2   // sing target preview / answer demo
+#define EAR_AUDIO_DONE_CUE      3   // jingle cue (correct/wrong/evolve/happy)
+#define EAR_AUDIO_DONE_DUET     7   // duet playback (melody + harmony)
+#define EAR_AUDIO_DONE_MELODY   8   // dictation melody playback
+#define EAR_AUDIO_DONE_RHYTHM   9   // rhythm pattern playback
+#define EAR_AUDIO_DONE_LISTEN   10  // scale / cadence sequence playback
+#define EAR_AUDIO_DONE_TEACH    11  // wrong-answer cue + question replay
 
 // Create the worker task. event_q receives ear_audio_event_t.
 esp_err_t ear_audio_init(QueueHandle_t event_q);
@@ -36,11 +52,29 @@ esp_err_t ear_audio_init(QueueHandle_t event_q);
 // lowest chord tone (inversions, CHORD L5); 0 = root position.
 void ear_audio_play_question(uint8_t root_midi, ear_kind_t kind,
                              ear_dir_t dir, uint8_t inv);
+// v2.2 listen modes: play a SCALE / CADENCE question (level picks the
+// progression length; review passes 2). Posts PLAY_DONE at the end.
+void ear_audio_play_listen(uint8_t root_midi, ear_kind_t kind, ear_dir_t dir,
+                           uint8_t level);
+// v2.2 wrong-answer teach job, one queued job: wrong-answer cue, a short
+// pause, then the question replay (interval/chord through the question
+// mixer, scale/cadence through the listen sequence). Posts exactly ONE
+// PLAY_DONE (source EAR_AUDIO_DONE_TEACH) at the very end, so the UI can
+// advance only after the player has heard the answer again.
+void ear_audio_play_teach(uint8_t root_midi, ear_kind_t kind, ear_dir_t dir,
+                          uint8_t inv, uint8_t level);
 void ear_audio_play_target(uint8_t midi);
 void ear_audio_play_cue(int cue_id);   // 0=correct 1=wrong 2=evolve 3=happy
 // ---- sing mode ----
 void ear_audio_sing_start(float target_hz, float tol_cents);
 void ear_audio_sing_cancel(void);
+// v2.2: abort the in-flight playback and drop every still-queued playback
+// job (exit to HOME, answer grading truncating the old question). s_cancel
+// is set BEFORE the queue reset on purpose: the reset only clears jobs still
+// waiting, the job the worker is already inside ends only through the
+// s_cancel flag that its render loops check - resetting first would leave
+// the current sound playing.
+void ear_audio_stop_all(void);
 
 // ---- duet mode (v1.3) ----
 // Capture one phrase (same 16 kHz chain as sing). The transcription lands

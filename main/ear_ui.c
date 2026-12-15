@@ -7,6 +7,9 @@
 #include "ear_vs.h"
 #include "ear_rhythm.h"
 #include "ear_store.h"
+#include "ear_stats.h"
+#include "ear_seq.h"
+#include "ear_fx.h"
 #include "bsp_display.h"
 #include "bsp_battery.h"
 #include "bsp_audio.h"
@@ -28,15 +31,40 @@ static const char *TAG = "ear_ui";   // duet diagnostics via serial_peek
 #define C_PILL_BR 0x3A4C6E   // hint pill border
 #define C_TEXT   0xFFFFFF
 #define C_MUTED  0x8D99AE
+#define C_FAINT  0x7F8EA6   // extra-muted footnote text (v2.2 STATS page 2)
 #define C_OK     0x2ECC71
 #define C_BAD    0xE76F51
 #define C_GOLD   0xFFD166
 #define C_CYAN   0x4EA8DE
 
+// v2.2 per-mode accent colors: medium-bright hues readable on both navy
+// backgrounds (>= 4.5 contrast on C_BG and on the C_CARD mode card, WCAG
+// relative luminance); adjacent cards never share one. Used for the HOME
+// mode card (border + name) and the solo quiz header. REVIEW keeps gold so
+// the mistake-trainer screens stay in the established reward color.
+static const uint32_t MODE_ACCENT[EAR_HOME_COUNT] = {
+    [EAR_HOME_INTERVAL]  = 0x4EA8DE,   // cyan
+    [EAR_HOME_CHORD]     = 0xFFD166,   // gold
+    [EAR_HOME_SCALE]     = 0x2ECC71,   // green
+    [EAR_HOME_CADENCE]   = 0xEA7F64,   // coral
+    [EAR_HOME_SING]      = 0xAC94E4,   // violet
+    [EAR_HOME_DUET]      = 0x3FC1C9,   // teal
+    [EAR_HOME_DICTATION] = 0xF2A65A,   // orange
+    [EAR_HOME_VS]        = 0xEA77AD,   // pink
+    [EAR_HOME_RHY]       = 0x8FD14F,   // lime
+    [EAR_HOME_SIGHTSING] = 0x7D9BE6,   // indigo
+    [EAR_HOME_PLAY]      = 0x4ECDC4,   // turquoise
+    [EAR_HOME_REVIEW]    = 0xFFD166,   // gold (review header stays gold)
+    [EAR_HOME_STATS]     = 0x7EC8E3,   // sky blue
+    [EAR_HOME_SETUP]     = 0xC9A0DC,   // wisteria
+};
+
 // ---- persistent app state ----
 static ear_save_t s_save;        // progress + settings, loaded at boot
 static QueueHandle_t s_app_q;    // deferred events (advance) - set in init
 static bool s_evolve_pending;    // stage changed, celebrate at HOME entry
+static bool s_tier_pending;      // post-LEGEND tier changed (v2.2), same
+                                 // celebration at the next HOME entry
 
 // ---- current screen ----
 typedef enum {
@@ -49,7 +77,11 @@ static ear_screen_t s_scr;
 static ear_session_t s_sess;
 static ear_question_t s_q;
 static bool s_awaiting_answer;   // options active, waiting for OK
-static bool s_advancing;         // next PLAY_DONE advances the question
+// PLAY_DONE source the quiz waits for before advancing (v2.2): a correct
+// answer waits for the grading cue, a wrong one for the teach replay. Other
+// PLAY_DONEs (truncated question, UP-long replay) must not move the quiz.
+#define ADV_NONE 0u
+static uint8_t s_advancing;      // ADV_NONE or an EAR_AUDIO_DONE_* source
 static uint32_t s_sess_xp;       // XP gained this session (RESULT page)
 static bool s_vs;                // quiz screen is a VS BATTLE match (v1.7)
 static ear_vs_t s_vsst;          // VS turn/score state for the match
@@ -79,8 +111,8 @@ static uint8_t s_ss_state;
 static ear_dictation_session_t s_ss;
 static ear_dictation_melody_t s_ss_mel;
 
-// ---- home mode card (includes SETUP as 4th entry) ----
-static uint8_t s_mode_card;
+// ---- home mode card ----
+static uint8_t s_mode_card;             // ear_home_t of the highlighted card
 // REVIEW mode (v2.0): quiz screen driven by the miss book instead of the
 // level tables.
 static bool s_review;
@@ -100,6 +132,7 @@ static lv_obj_t *q_scr, *q_hdr, *q_status;
 static lv_obj_t *q_cells[EAR_OPTS_MAX], *q_cells_lbl[EAR_OPTS_MAX];
 static lv_obj_t *q_footer;
 static uint8_t s_cursor;          // selected quiz option index
+static uint8_t s_opt_n;           // options this question presents (grid geometry)
 static lv_obj_t *sg_scr, *sg_note, *sg_scale, *sg_marker, *sg_hold;
 static lv_obj_t *sg_status, *sg_hint;
 static lv_obj_t *d_scr, *d_title, *d_pet, *d_notes, *d_key, *d_status, *d_hint;
@@ -111,7 +144,8 @@ static lv_obj_t *rh_scr, *rh_prog, *rh_status, *rh_taps_lbl, *rh_hint;
 static lv_obj_t *ss_scr, *ss_title, *ss_prog, *ss_notes, *ss_sung, *ss_status,
     *ss_hint;
 static lv_obj_t *pl_scr, *pl_pet, *pl_mood, *pl_treats, *pl_react, *pl_hint;
-static lv_obj_t *st_scr, *st_title, *st_rows, *st_hint;   // STATS (v2.1)
+static lv_obj_t *st_scr, *st_title, *st_rows, *st_note, *st_hint;
+                                 // STATS (v2.1; v2.2 page 2 + footnote)
 static lv_timer_t *s_play_timer;   // one-shot revert for PLAY reactions
 
 // ---- helpers ----
@@ -177,13 +211,17 @@ static void hint_pill_set(lv_obj_t *pill, const char *l1, const char *l2) {
 }
 
 // Add XP, persist immediately (no-punishment: only ever positive), and flag
-// an evolve celebration when the stage changes.
+// an evolve celebration when the stage changes (or a tier celebration when a
+// post-LEGEND tier is crossed, v2.2).
 static void award_xp(uint32_t amount) {
     uint32_t before = s_save.xp;
     s_save.xp += amount;
     ear_store_save(&s_save);
     if (ear_pet_stage(before) != ear_pet_stage(s_save.xp)) {
         s_evolve_pending = true;
+    }
+    if (ear_pet_tier(before) != ear_pet_tier(s_save.xp)) {
+        s_tier_pending = true;
     }
 }
 
@@ -232,14 +270,28 @@ static void enter_duet(void);
 static void enter_dictation(void);
 static void enter_setup(void);
 // ---- HOME ----
-// Mode card names (index = s_mode_card: 0 INTERVAL 1 CHORD 2 SING 3 DUET
-// 4 DICTATION 5 VS 6 RHYTHM 7 SIGHTSING 8 PLAY 9 REVIEW 10 STATS 11 SETUP).
-static const char *MODE_NAMES[12] = {
-    "MODE: INTERVAL", "MODE: CHORD", "MODE: SING", "MODE: DUET",
-    "MODE: DICTATION", "MODE: VS BATTLE", "MODE: RHYTHM",
-    "MODE: SIGHTSING", "MODE: PLAY", "MODE: REVIEW", "MODE: STATS",
-    "MODE: SETUP",
+// Mode card names, indexed by ear_home_t (ear_game.h owns the order: the
+// three listen-then-choose families sit together after CHORD). v2.2: no
+// bare card indices anywhere - dispatch, carousel and theming all go
+// through the enum.
+static const char *MODE_NAMES[EAR_HOME_COUNT] = {
+    [EAR_HOME_INTERVAL]  = "MODE: INTERVAL",
+    [EAR_HOME_CHORD]     = "MODE: CHORD",
+    [EAR_HOME_SCALE]     = "MODE: SCALE",
+    [EAR_HOME_CADENCE]   = "MODE: CADENCE",
+    [EAR_HOME_SING]      = "MODE: SING",
+    [EAR_HOME_DUET]      = "MODE: DUET",
+    [EAR_HOME_DICTATION] = "MODE: DICTATION",
+    [EAR_HOME_VS]        = "MODE: VS BATTLE",
+    [EAR_HOME_RHY]       = "MODE: RHYTHM",
+    [EAR_HOME_SIGHTSING] = "MODE: SIGHTSING",
+    [EAR_HOME_PLAY]      = "MODE: PLAY",
+    [EAR_HOME_REVIEW]    = "MODE: REVIEW",
+    [EAR_HOME_STATS]     = "MODE: STATS",
+    [EAR_HOME_SETUP]     = "MODE: SETUP",
 };
+_Static_assert(sizeof(MODE_NAMES) / sizeof(MODE_NAMES[0]) == EAR_HOME_COUNT,
+               "MODE_NAMES must have one entry per ear_home_t card");
 
 // Battery text: --% when CW2017 read fails (graceful degrade).
 static void battery_text(char *out, size_t n) {
@@ -252,42 +304,66 @@ static void battery_text(char *out, size_t n) {
 }
 
 // v1.9: per-mode mastery stars on HOME. One filled pip per level; slot count
-// is the mode's level ceiling (quiz modes 5, pitch-flow modes 3). Modes
-// without a level scale (duet / VS / play / review / stats / setup) hide the
-// row. Card indices match MODE_NAMES: 0 INTERVAL 1 CHORD 2 SING 3 DUET
-// 4 DICTATION 5 VS 6 RHYTHM 7 SIGHTSING.
-static void mode_levels(uint8_t card, uint8_t *lvl, uint8_t *max) {
+// is the mode's level ceiling (quiz modes 5, pitch-flow and v2.2 listen
+// modes 3). Modes without a level scale (duet / VS / play / review / stats /
+// setup) hide the row.
+static void mode_levels(ear_home_t card, uint8_t *lvl, uint8_t *max) {
     switch (card) {
-    case 0: *lvl = s_save.ilvl; *max = EAR_QUIZ_LEVEL_MAX; return;
-    case 1: *lvl = s_save.clvl; *max = EAR_QUIZ_LEVEL_MAX; return;
-    case 2: *lvl = s_save.slvl; *max = EAR_LEVEL_MAX; return;
-    case 4: *lvl = s_save.dlvl; *max = EAR_LEVEL_MAX; return;
-    case 6: *lvl = s_save.rlvl; *max = EAR_LEVEL_MAX; return;
-    case 7: *lvl = s_save.vlvl; *max = EAR_LEVEL_MAX; return;
+    case EAR_HOME_INTERVAL:  *lvl = s_save.ilvl;  *max = EAR_QUIZ_LEVEL_MAX; return;
+    case EAR_HOME_CHORD:     *lvl = s_save.clvl;  *max = EAR_QUIZ_LEVEL_MAX; return;
+    case EAR_HOME_SCALE:     *lvl = s_save.sclvl; *max = EAR_LISTEN_LEVEL_MAX; return;
+    case EAR_HOME_CADENCE:   *lvl = s_save.cdlvl; *max = EAR_LISTEN_LEVEL_MAX; return;
+    case EAR_HOME_SING:      *lvl = s_save.slvl;  *max = EAR_LEVEL_MAX; return;
+    case EAR_HOME_DICTATION: *lvl = s_save.dlvl;  *max = EAR_LEVEL_MAX; return;
+    case EAR_HOME_RHY:       *lvl = s_save.rlvl;  *max = EAR_LEVEL_MAX; return;
+    case EAR_HOME_SIGHTSING: *lvl = s_save.vlvl;  *max = EAR_LEVEL_MAX; return;
     default: *lvl = 0; *max = 0; return;
     }
 }
 
+// Arm the FX idle blink for the pet's current stage (HOME build).
+static void home_pet_live(void) {
+    if (!h_pet) return;
+    ear_fx_pet_live(h_pet, ear_pet_stage(s_save.xp));
+}
+
 // Refresh HOME dynamic parts (pet sprite, XP bar/text, mode card highlight).
 static void home_refresh(void) {
-    ear_stage_t st = ear_pet_stage(s_save.xp);
-    if (h_pet) lv_image_set_src(h_pet, &EAR_PET_IMG[st][0]);
-    uint32_t floor_v = ear_pet_stage_floor(s_save.xp);
-    uint32_t ceil_v = ear_pet_stage_ceiling(s_save.xp);
+    if (h_pet) {
+        // Idle frame only: an evolve always goes through enter_home(), which
+        // rebuilds the sprite and re-arms the blink for the new stage, so
+        // card flips just restore the idle frame (may cut a blink in flight,
+        // accepted - the blink timer resets itself within 150 ms).
+        lv_image_set_src(h_pet, &EAR_PET_IMG[ear_pet_stage(s_save.xp)][0]);
+    }
+    // v2.2: the bar spans the current rank (stage, or post-LEGEND tier);
+    // the XP line names the next tier once LEGEND is reached. Animate only
+    // when the value moved - card browsing re-calls this on every press.
+    uint32_t floor_v = ear_pet_rank_floor(s_save.xp);
+    uint32_t ceil_v = ear_pet_rank_ceiling(s_save.xp);
+    static int32_t s_last_bar = -1;   // last value handed to the bar
+    int32_t bar;
     if (ceil_v > floor_v) {
         lv_bar_set_range(h_bar, 0, 100);
-        lv_bar_set_value(h_bar, (int)((s_save.xp - floor_v) * 100 /
-                                      (ceil_v - floor_v)), LV_ANIM_OFF);
+        bar = (int32_t)((s_save.xp - floor_v) * 100 / (ceil_v - floor_v));
     } else {
-        lv_bar_set_value(h_bar, 100, LV_ANIM_OFF);   // final stage: full bar
+        bar = 100;   // LEGEND V MAX: full bar
     }
+    lv_bar_set_value(h_bar, bar,
+                     (bar != s_last_bar) ? LV_ANIM_ON : LV_ANIM_OFF);
+    s_last_bar = bar;
     char t[64];
-    snprintf(t, sizeof(t), "XP %lu  next %lu", (unsigned long)s_save.xp,
-             (unsigned long)ear_pet_xp_to_next(s_save.xp));
+    ear_pet_xp_line(t, sizeof(t), s_save.xp);
     lbl(h_xp_lbl, t, C_MUTED);
-    if (h_mode_lbl) lbl(h_mode_lbl, MODE_NAMES[s_mode_card], C_GOLD);
+    if (h_mode_card) {
+        lv_obj_set_style_border_color(h_mode_card,
+                                      lv_color_hex(MODE_ACCENT[s_mode_card]), 0);
+    }
+    if (h_mode_lbl) {
+        lbl(h_mode_lbl, MODE_NAMES[s_mode_card], MODE_ACCENT[s_mode_card]);
+    }
     uint8_t lvl = 0, lmax = 0;
-    mode_levels(s_mode_card, &lvl, &lmax);
+    mode_levels((ear_home_t)s_mode_card, &lvl, &lmax);
     for (int i = 0; i < 5; i++) {
         if (!h_stars[i]) continue;
         if (i < lmax) {
@@ -302,12 +378,14 @@ static void home_refresh(void) {
 
 // Build (or rebuild) the HOME screen and load it.
 static void enter_home(void) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (h_scr) { lv_obj_delete(h_scr); h_scr = NULL; }
     s_scr = SCR_HOME;
     s_vs = false;                   // any HOME entry ends a VS match (v1.7)
     s_review = false;              // and a review session (v2.0)
     h_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(h_scr, lv_color_hex(C_BG), 0);
+    ear_fx_stars(h_scr);   // created first: stars render below the widgets
 
     h_title = lv_label_create(h_scr);
     lv_label_set_text(h_title, "EAR BUDDY");
@@ -327,6 +405,7 @@ static void enter_home(void) {
     h_pet = lv_image_create(h_scr);
     lv_image_set_src(h_pet, &EAR_PET_IMG[ear_pet_stage(s_save.xp)][0]);
     lv_obj_align(h_pet, LV_ALIGN_TOP_MID, 0, 64);
+    home_pet_live();   // v2.2: idle blink on the HOME sprite
 
     h_bar = lv_bar_create(h_scr);
     lv_obj_set_size(h_bar, 180, 10);
@@ -348,7 +427,8 @@ static void enter_home(void) {
     lv_obj_set_style_bg_color(h_mode_card, lv_color_hex(C_CARD), 0);
     lv_obj_set_style_bg_opa(h_mode_card, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(h_mode_card, 2, 0);
-    lv_obj_set_style_border_color(h_mode_card, lv_color_hex(C_GOLD), 0);
+    lv_obj_set_style_border_color(h_mode_card,
+                                  lv_color_hex(MODE_ACCENT[s_mode_card]), 0);
     lv_obj_clear_flag(h_mode_card, LV_OBJ_FLAG_SCROLLABLE);
 
     h_mode_lbl = lv_label_create(h_mode_card);
@@ -366,10 +446,16 @@ static void enter_home(void) {
         lv_obj_add_flag(h_stars[i], LV_OBJ_FLAG_HIDDEN);   // home_refresh fills
     }
 
-    // Evolve celebration: sprite swap happens in home_refresh; fanfare once.
-    if (s_evolve_pending) {
+    // Celebration on entry (sprite swap happens in home_refresh): one horn
+    // + two gold bursts flanking the 48x48 sprite (center x=120, y 64..112)
+    // whether a stage evolved, a post-LEGEND tier was crossed (v2.2), or
+    // both at once.
+    if (s_evolve_pending || s_tier_pending) {
         s_evolve_pending = false;
+        s_tier_pending = false;
         ear_audio_play_cue(2);
+        ear_fx_sparkle(h_scr, 92, 88, C_GOLD);
+        ear_fx_sparkle(h_scr, 148, 88, C_GOLD);
     }
 
     h_hint = hint_pill_create(h_scr);
@@ -382,8 +468,7 @@ static void enter_home(void) {
 // ---- QUIZ ----
 // Update the option grid visuals: cursor border + answered-state colors.
 static void quiz_grid_refresh(void) {
-    uint8_t n = EAR_LEVEL_OPT_COUNT[s_sess.mode][s_sess.level - 1];
-    for (uint8_t i = 0; i < n; i++) {
+    for (uint8_t i = 0; i < s_opt_n; i++) {
         if (!q_cells[i]) continue;
         lv_obj_set_style_border_color(q_cells[i], lv_color_hex(
             i == s_cursor ? C_CYAN : C_CARD), 0);
@@ -392,18 +477,53 @@ static void quiz_grid_refresh(void) {
     }
 }
 
-// Show/hide option cells per level option count.
+// Show/hide option cells for the current question's option count.
 static void quiz_grid_build(void) {
-    uint8_t n = EAR_LEVEL_OPT_COUNT[s_sess.mode][s_sess.level - 1];
     for (uint8_t i = 0; i < EAR_OPTS_MAX; i++) {
         if (!q_cells[i]) continue;
-        if (i < n) lv_obj_clear_flag(q_cells[i], LV_OBJ_FLAG_HIDDEN);
+        if (i < s_opt_n) lv_obj_clear_flag(q_cells[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(q_cells[i], LV_OBJ_FLAG_HIDDEN);
     }
 }
 
-// Quiz header: "Q n/10 LVx" solo; VS adds the answering player and the
-// running score (v1.7).
+// Save-field slot of a quiz mode's level (v2.2): one lookup so level reads
+// (session start, HOME pips) and write-backs (session end) always agree on
+// the field. Returns NULL for modes without a level (none among the four
+// quiz modes today).
+static uint8_t *mode_level_slot(ear_mode_t mode) {
+    switch (mode) {
+    case EAR_MODE_INTERVAL: return &s_save.ilvl;
+    case EAR_MODE_CHORD:    return &s_save.clvl;
+    case EAR_MODE_SCALE:    return &s_save.sclvl;
+    case EAR_MODE_CADENCE:  return &s_save.cdlvl;
+    default:                return NULL;
+    }
+}
+
+// Level ceiling of a quiz mode: the original quiz modes grow to five
+// levels, the v2.2 listen modes to three.
+static uint8_t mode_level_max(ear_mode_t mode) {
+    return (mode == EAR_MODE_INTERVAL || mode == EAR_MODE_CHORD)
+               ? EAR_QUIZ_LEVEL_MAX
+               : EAR_LISTEN_LEVEL_MAX;
+}
+
+// Accent color of the active solo quiz mode (v2.2): matches the HOME card.
+// Only reached for solo sessions and VS - review retitles through
+// review_refresh_hdr() (gold), so quiz_refresh_hdr never runs with
+// s_review set.
+static uint32_t quiz_accent(ear_mode_t mode) {
+    switch (mode) {
+    case EAR_MODE_INTERVAL: return MODE_ACCENT[EAR_HOME_INTERVAL];
+    case EAR_MODE_CHORD:    return MODE_ACCENT[EAR_HOME_CHORD];
+    case EAR_MODE_SCALE:    return MODE_ACCENT[EAR_HOME_SCALE];
+    case EAR_MODE_CADENCE:  return MODE_ACCENT[EAR_HOME_CADENCE];
+    default:                return C_GOLD;
+    }
+}
+
+// Quiz header: "Q n/10 LVx" solo (formatted by ear_stats_quiz_hdr); VS adds
+// the answering player and the running score (v1.7).
 static void quiz_refresh_hdr(void) {
     char hdr[48];
     if (s_vs) {
@@ -414,26 +534,34 @@ static void quiz_refresh_hdr(void) {
                  (unsigned)s_vsst.p1_score, (unsigned)s_vsst.p2_score);
         lbl(q_hdr, hdr, C_GOLD);
     } else {
-        snprintf(hdr, sizeof(hdr), "Q %u/%u LV%u%s%u",
-                 (unsigned)(s_sess.index + 1),
-                 (unsigned)EAR_QUESTIONS_PER_SESSION,
-                 (unsigned)s_sess.level,
-                 (s_sess.combo >= 3) ? " x" : "",
-                 (s_sess.combo >= 3) ? (unsigned)s_sess.combo : 0u);
-        lbl(q_hdr, hdr, s_review ? C_GOLD : C_MUTED);
+        ear_stats_quiz_hdr(hdr, sizeof(hdr), (uint8_t)(s_sess.index + 1u),
+                           (uint8_t)EAR_QUESTIONS_PER_SESSION, s_sess.level,
+                           s_sess.combo);
+        lbl(q_hdr, hdr, quiz_accent(s_sess.mode));
     }
 }
 
 // Review header variant: question index + misses still in the book.
 static void review_refresh_hdr(void) {
     char hdr[40];
-    snprintf(hdr, sizeof(hdr), "R %u/%u MISS %lu%s%u",
-             (unsigned)(s_sess.index + 1),
-             (unsigned)EAR_QUESTIONS_PER_SESSION,
-             (unsigned long)ear_model_review_total(s_save.kind_miss),
-             (s_sess.combo >= 3) ? " x" : "",
-             (s_sess.combo >= 3) ? (unsigned)s_sess.combo : 0u);
+    ear_stats_review_hdr(hdr, sizeof(hdr), (uint8_t)(s_sess.index + 1u),
+                         (uint8_t)EAR_QUESTIONS_PER_SESSION,
+                         ear_model_review_total(s_save.kind_miss),
+                         s_sess.combo);
     lbl(q_hdr, hdr, C_GOLD);
+}
+
+// v2.2: play the question by its category. INTERVAL / CHORD keep the mixed
+// question mixer; SCALE / CADENCE play their sequence plan (review passes
+// level 2, matching the review option geometry).
+static void quiz_play_question(void) {
+    ear_kind_cat_t cat = ear_kind_cat(s_q.answer);
+    if (cat == EAR_CAT_SCALE || cat == EAR_CAT_CADENCE) {
+        ear_audio_play_listen(s_q.root, s_q.answer, s_q.dir,
+                              s_review ? 2u : s_sess.level);
+    } else {
+        ear_audio_play_question(s_q.root, s_q.answer, s_q.dir, s_q.inv);
+    }
 }
 
 // Load the next question: state, labels, grid, and start playback.
@@ -447,27 +575,44 @@ static void quiz_load_question(void) {
     }
     s_cursor = 0;
     s_awaiting_answer = true;
-    s_advancing = false;
+    s_advancing = ADV_NONE;
+    s_opt_n = s_review ? 4u
+                       : EAR_LEVEL_OPT_COUNT[s_sess.mode][s_sess.level - 1u];
     quiz_grid_build();
     // Option labels from the kind table.
-    uint8_t n = EAR_LEVEL_OPT_COUNT[s_sess.mode][s_sess.level - 1];
-    for (uint8_t i = 0; i < n; i++) {
+    for (uint8_t i = 0; i < s_opt_n; i++) {
         lbl(q_cells_lbl[i], EAR_KINDS[s_q.options[i]].label, C_TEXT);
     }
     if (s_review) review_refresh_hdr(); else quiz_refresh_hdr();
     lbl(q_status, "LISTEN...", C_CYAN);
     quiz_grid_refresh();   // reset cursor fill + clear the previous grading colors
-    ear_audio_play_question(s_q.root, s_q.answer, s_q.dir, s_q.inv);
+    quiz_play_question();
 }
 
-// Enter the quiz screen for a mode (INTERVAL or CHORD).
+// Enter the quiz screen for a mode (INTERVAL, CHORD, and v2.2 SCALE /
+// CADENCE). Levels come from the mode's own save field; review always
+// presents 4 options at L2 geometry. Listen-mode levels are 1..3, so
+// EAR_LEVELS rows 0..2 only - the zeroed rows 4/5 of the new modes are
+// never read.
 static void enter_quiz(ear_mode_t mode) {
-    uint8_t lvl = (mode == EAR_MODE_INTERVAL) ? s_save.ilvl : s_save.clvl;
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
+    // v2.2: drop any playback still sounding from the previous screen (e.g.
+    // the HOME evolve horn). A horn truncated by the first answer would post
+    // PLAY_DONE(CUE) - the same source a correct answer waits for - and get
+    // mistaken for the grading cue, so it must not survive into the quiz.
+    ear_audio_stop_all();
+    uint8_t lvl = 1;
+    uint8_t *slot = mode_level_slot(mode);
+    if (slot) lvl = *slot;
+    // Defensive clamp: a corrupted or partially written save must not index
+    // EAR_LEVEL_OPT_COUNT[mode] out of bounds (0 or past the mode ceiling).
+    if (lvl < 1u || lvl > mode_level_max(mode)) lvl = 1;
     if (s_review) lvl = 2;   // review always presents 4 options (L2 geometry)
     ear_model_session_init(&s_sess, mode, lvl);
     ear_model_set_miss(s_save.kind_miss);   // weakness-weighted draw (v1.8)
     s_sess_xp = 0;
     s_vs = false;                   // solo entry; enter_vs() re-arms the flag
+    s_opt_n = s_review ? 4u : EAR_LEVEL_OPT_COUNT[mode][lvl - 1u];
     if (q_scr) { lv_obj_delete(q_scr); q_scr = NULL; }
     s_scr = SCR_QUIZ;
     q_scr = lv_obj_create(NULL);
@@ -481,20 +626,20 @@ static void enter_quiz(ear_mode_t mode) {
     lv_obj_set_style_text_font(q_status, &lv_font_montserrat_14, 0);
     lv_obj_align(q_status, LV_ALIGN_TOP_MID, 0, 32);
 
-    // Option cell layout per level (240 wide; two 100px columns + margins).
-    // v1.9: L4 reuses the 4-cell geometry, L5 the 6-cell geometry.
-    static const uint8_t LAYOUT[EAR_QUIZ_LEVEL_MAX][EAR_OPTS_MAX][2] = {
-        {{36,120},{126,120}},
-        {{36,96},{126,96},{36,150},{126,150}},
-        {{36,84},{126,84},{36,138},{126,138},{36,192},{126,192}},
-        {{36,96},{126,96},{36,150},{126,150}},
-        {{36,84},{126,84},{36,138},{126,138},{36,192},{126,192}},
+    // Option cell layout by option count (v2.2): 2 / 4 / 6 cells use one /
+    // two / three 100x44 rows (240 wide; two 100px columns + margins). The
+    // old per-level-index table broke for the listen modes (e.g. CADENCE
+    // L3 presents 4 options).
+    static const uint8_t GRID_Y[3][3] = {
+        {120, 0, 0},     // 2 cells: one row
+        {96, 150, 0},    // 4 cells: two rows
+        {84, 138, 192},  // 6 cells: three rows
     };
+    uint8_t row = (s_opt_n >= 6) ? 2 : (s_opt_n >= 4 ? 1 : 0);
     for (uint8_t i = 0; i < EAR_OPTS_MAX; i++) {
         q_cells[i] = lv_obj_create(q_scr);
         lv_obj_set_size(q_cells[i], 100, 44);
-        lv_obj_set_pos(q_cells[i], LAYOUT[s_sess.level - 1][i][0],
-                       LAYOUT[s_sess.level - 1][i][1]);
+        lv_obj_set_pos(q_cells[i], (i & 1u) ? 126 : 36, GRID_Y[row][i >> 1]);
         lv_obj_set_style_bg_color(q_cells[i], lv_color_hex(CELL_BG), 0);
         lv_obj_set_style_border_width(q_cells[i], 2, 0);
         lv_obj_set_style_border_color(q_cells[i], lv_color_hex(C_CARD), 0);
@@ -506,7 +651,7 @@ static void enter_quiz(ear_mode_t mode) {
                                    0);
         lv_obj_center(q_cells_lbl[i]);
     }
-    // Cells beyond the level count start hidden; grid_build manages this.
+    // Cells beyond the option count start hidden; grid_build manages this.
     quiz_grid_build();
 
     q_footer = hint_pill_create(q_scr);
@@ -533,6 +678,7 @@ static void enter_review(void) {
     s_review_pool_n = ear_model_review_pool(s_save.kind_miss,
                                             s_review_pool);
     if (s_review_pool_n == 0) {
+        ear_fx_stop();   // v2.2: FX teardown before the screen swap
         if (r_scr) { lv_obj_delete(r_scr); r_scr = NULL; }
         s_scr = SCR_RESULT;
         r_scr = lv_obj_create(NULL);
@@ -575,23 +721,22 @@ static void quiz_advance(void) {
 static void quiz_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
     if (ev == BSP_BTN_LONG) {
         if (btn == BSP_BTN_OK) {
-            ear_audio_sing_cancel();   // abort pending playback, then exit
+            ear_audio_stop_all();   // abort playback AND the queued jobs
             enter_home();
             return;
         }
         if (btn == BSP_BTN_UP && s_awaiting_answer) {
-            ear_audio_play_question(s_q.root, s_q.answer, s_q.dir, s_q.inv);   // replay
+            quiz_play_question();   // replay
             lbl(q_status, "LISTEN...", C_CYAN);
         }
         return;
     }
     if (ev != BSP_BTN_CLICK) return;
-    uint8_t n = EAR_LEVEL_OPT_COUNT[s_sess.mode][s_sess.level - 1];
     if (btn == BSP_BTN_UP) {
-        s_cursor = (uint8_t)((s_cursor + n - 1) % n);
+        s_cursor = (uint8_t)((s_cursor + s_opt_n - 1) % s_opt_n);
         quiz_grid_refresh();
     } else if (btn == BSP_BTN_DOWN) {
-        s_cursor = (uint8_t)((s_cursor + 1) % n);
+        s_cursor = (uint8_t)((s_cursor + 1) % s_opt_n);
         quiz_grid_refresh();
     } else if (btn == BSP_BTN_OK && s_awaiting_answer) {
         grade_answer();
@@ -599,12 +744,22 @@ static void quiz_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
 }
 
 // Grade the selected option: award XP / highlight + replay, then advance on
-// the corresponding PLAY_DONE event.
+// the PLAY_DONE of the awaited source only (grading cue when correct, teach
+// replay when wrong - v2.2).
 static void grade_answer(void) {
+    ear_audio_stop_all();   // truncate the question / replay still sounding,
+                            // and drop any playback queued behind it
     s_awaiting_answer = false;
     bool correct = ear_model_grade(&s_sess, &s_q, s_cursor);
     ear_pet_mood_event(&s_mood,
                        correct ? EAR_MOOD_EV_CORRECT : EAR_MOOD_EV_WRONG);
+    // v2.2 accuracy stats: solo quiz answers only (VS and review don't
+    // count). Counted before any save - the miss path saves below, the
+    // correct path saves inside award_xp.
+    if (!s_vs && !s_review) {
+        s_save.acc[s_sess.mode][0]++;
+        if (correct) s_save.acc[s_sess.mode][1]++;
+    }
     if (s_vs) ear_vs_record(&s_vsst, correct);   // v1.7 VS scoring
     if (!correct) {                              // v1.8 weakness tracking
         s_save.kind_miss[s_q.answer]++;
@@ -637,13 +792,21 @@ static void grade_answer(void) {
             snprintf(t, sizeof(t), "RIGHT! +1 XP");
             lbl(q_status, t, C_OK);
         }
+        // v2.2: star bursts flanking the status line; gold is reserved for
+        // the 10-combo horn, the 5-combo +1 still sparkles green.
+        ear_fx_sparkle(q_scr, 36, 40, bonus == 2 ? C_GOLD : C_OK);
+        ear_fx_sparkle(q_scr, 204, 40, bonus == 2 ? C_GOLD : C_OK);
         lv_obj_set_style_border_color(q_cells[s_cursor],
                                       lv_color_hex(bonus > 0 ? C_GOLD : C_OK), 0);
         lv_obj_set_style_text_color(q_cells_lbl[s_cursor],
                                     lv_color_hex(bonus > 0 ? C_GOLD : C_OK), 0);
     } else {
-        ear_audio_play_cue(1);
-        ear_audio_play_question(s_q.root, s_q.answer, s_q.dir, s_q.inv);   // teach: replay
+        // v2.2: wrong cue + pause + question replay as ONE audio job, so
+        // the new question only loads after the replay (single TEACH
+        // PLAY_DONE, awaited below). level follows quiz_play_question's
+        // review override.
+        ear_audio_play_teach(s_q.root, s_q.answer, s_q.dir, s_q.inv,
+                             s_review ? 2u : s_sess.level);
         char t[40];
         snprintf(t, sizeof(t), "ANSWER: %s", EAR_KINDS[s_q.answer].label);
         lbl(q_status, t, C_BAD);
@@ -659,14 +822,18 @@ static void grade_answer(void) {
             }
         }
     }
-    s_advancing = true;
+    s_advancing = correct ? EAR_AUDIO_DONE_CUE : EAR_AUDIO_DONE_TEACH;
 }
 
-// PLAY_DONE advances (after cue/replay) or clears the LISTEN gate.
+// PLAY_DONE handling (v2.2): advance only on the awaited source; other
+// sources (a truncated question, the UP-long replay) leave the quiz alone.
+// With nothing awaited, any PLAY_DONE just restores the replay hint - the
+// UP-long status flow LISTEN... -> UPL REPLAY stays as before.
 static void quiz_audio(ear_audio_event_t *ev) {
     if (ev->kind == EAR_AUDIO_EV_PLAY_DONE) {
-        if (s_advancing) {
-            s_advancing = false;
+        if (s_advancing != ADV_NONE) {
+            if (ev->pct != s_advancing) return;   // not the awaited playback
+            s_advancing = ADV_NONE;
             quiz_advance();
         } else {
             lbl(q_status, "UPL REPLAY", C_CYAN);
@@ -690,6 +857,7 @@ static const float SING_TOL[3] = {80.0f, 55.0f, 35.0f};
 
 // Build the sing screen and arm a fresh target note.
 static void enter_sing(void) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (sg_scr) { lv_obj_delete(sg_scr); sg_scr = NULL; }
     s_scr = SCR_SING;
     sg_scr = lv_obj_create(NULL);
@@ -871,6 +1039,7 @@ static void duet_refresh_ready(void) {
 }
 
 static void enter_duet(void) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (d_scr) { lv_obj_delete(d_scr); d_scr = NULL; }
     s_scr = SCR_DUET;
     d_scr = lv_obj_create(NULL);
@@ -1203,6 +1372,7 @@ static void dict_next(void) {
 }
 
 static void enter_dictation(void) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (dc_scr) { lv_obj_delete(dc_scr); dc_scr = NULL; }
     s_scr = SCR_DICTATION;
     dc_scr = lv_obj_create(NULL);
@@ -1379,6 +1549,7 @@ static void rh_next(void) {
 }
 
 static void enter_rhythm(void) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (rh_scr) { lv_obj_delete(rh_scr); rh_scr = NULL; }
     s_scr = SCR_RHY;
     rh_scr = lv_obj_create(NULL);
@@ -1578,6 +1749,7 @@ static void ss_next(void) {
 }
 
 static void enter_sightsing(void) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (ss_scr) { lv_obj_delete(ss_scr); ss_scr = NULL; }
     s_scr = SCR_SIGHTSING;
     ss_scr = lv_obj_create(NULL);
@@ -1665,6 +1837,7 @@ static void ss_audio_ev(ear_audio_event_t *ev) {
 static void enter_vs_result(void) {
     s_vs = false;
     int8_t w = ear_vs_winner(&s_vsst);
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (r_scr) { lv_obj_delete(r_scr); r_scr = NULL; }
     s_scr = SCR_RESULT;              // result_key: any OK returns HOME
     r_scr = lv_obj_create(NULL);
@@ -1706,21 +1879,22 @@ static void enter_result(void) {
                             s_sess_xp);
         return;
     }
-    uint8_t old_lvl = (s_sess.mode == EAR_MODE_INTERVAL)
-                    ? s_save.ilvl : s_save.clvl;
+    // v2.2: level adjust is per mode - the ceiling is EAR_QUIZ_LEVEL_MAX
+    // for the original quiz modes and EAR_LISTEN_LEVEL_MAX for the listen
+    // modes, and the result goes back into the mode's own save field.
+    uint8_t *slot = mode_level_slot(s_sess.mode);
+    uint8_t old_lvl = slot ? *slot : s_sess.level;
     bool changed = false;
     uint8_t new_lvl = auto_level_adjust(old_lvl, s_sess.score,
-                                       EAR_QUIZ_LEVEL_MAX, &changed);
-    if (changed) {
-        if (s_sess.mode == EAR_MODE_INTERVAL) s_save.ilvl = new_lvl;
-        else s_save.clvl = new_lvl;
-    }
+                                       mode_level_max(s_sess.mode), &changed);
+    if (changed && slot) *slot = new_lvl;
     ear_store_save(&s_save);   // level and/or lifetime stats (v1.2)
     enter_result_common(s_sess.score, EAR_QUESTIONS_PER_SESSION, s_sess_xp);
 }
 
 // Shared RESULT screen: score / XP gained / lifetime totals line (v1.2).
 static void enter_result_common(uint8_t score, uint8_t total, uint32_t xp) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (r_scr) { lv_obj_delete(r_scr); r_scr = NULL; }
     s_scr = SCR_RESULT;
     r_scr = lv_obj_create(NULL);
@@ -1794,6 +1968,7 @@ static void play_react(const char *text, uint8_t frame, uint32_t ms) {
 }
 
 static void enter_play(void) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (pl_scr) { lv_obj_delete(pl_scr); pl_scr = NULL; }
     s_scr = SCR_PLAY;
     pl_scr = lv_obj_create(NULL);
@@ -1852,12 +2027,78 @@ static void play_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
     play_refresh();
 }
 
-// ---- STATS (v2.1): career page from existing NVS data ----
-// Lifetime counters, the miss-book total with its weakest kind, and the
-// treat bank. Pure reads of the persisted save: no new counters.
+// ---- STATS (v2.1 career page; v2.2 adds the ACCURACY page) ----
+// Page 1: lifetime counters, the miss-book total with its weakest kind,
+// and the treat bank. Page 2: per-mode solo accuracy from acc[]. Both are
+// pure reads of the persisted save; page flips rewrite the labels in place.
+static uint8_t s_stats_page;   // 0 = career totals, 1 = ACCURACY
+
+// Page-1 text: career totals; the STAGE row shows the v2.2 rank name
+// ("LEGEND" .. "LEGEND V") so post-LEGEND growth is visible.
+static void stats_fill_totals(char *t, size_t n) {
+    uint32_t miss_total = ear_model_review_total(s_save.kind_miss);
+    uint8_t worst = 0;
+    for (int i = 1; i < (int)EAR_KIND_COUNT; i++) {
+        if (s_save.kind_miss[i] > s_save.kind_miss[worst]) worst = (uint8_t)i;
+    }
+    int w = snprintf(t, n,
+        "STAGE %s\nXP %lu\nQUIZ OK %lu\nSING %lu\nDUETS %lu\nMELODIES %lu\n"
+        "COMBO %u  TREATS %lu\nMISS %lu",
+        ear_pet_rank_name(s_save.xp),
+        (unsigned long)s_save.xp, (unsigned long)s_save.answered,
+        (unsigned long)s_save.sing_pass, (unsigned long)s_save.duets,
+        (unsigned long)s_save.melodies, (unsigned)s_save.best_combo,
+        (unsigned long)s_save.treats, (unsigned long)miss_total);
+    if (miss_total > 0 && w > 0 && (size_t)w < n - 8) {
+        snprintf(t + w, n - (size_t)w, "  %s", EAR_KINDS[worst].label);
+    }
+}
+
+// Page-2 text: one accuracy row per solo quiz mode, in ear_mode_t order
+// (SING has no quiz and never gets counted - no row for it).
+static void stats_fill_accuracy(char *t, size_t n) {
+    static const char *const ACC_NAME[4] = {
+        "INTERVAL", "CHORD", "SCALE", "CADENCE",
+    };
+    static const ear_mode_t MODES[4] = {
+        EAR_MODE_INTERVAL, EAR_MODE_CHORD, EAR_MODE_SCALE, EAR_MODE_CADENCE,
+    };
+    size_t off = 0;
+    for (int i = 0; i < 4; i++) {
+        char row[48];
+        ear_stats_acc_row(row, sizeof(row), ACC_NAME[i],
+                          s_save.acc[MODES[i]][0], s_save.acc[MODES[i]][1]);
+        if (off >= n) break;   // snprintf may report more than it wrote:
+                               // stop once the offset reaches the buffer end
+        off += (size_t)snprintf(t + off, n - off, "%s\n", row);
+    }
+}
+
+// Rewrite title/rows/footnote for the current page (page flips do not
+// rebuild the screen).
+static void stats_refresh(void) {
+    char t[192];
+    if (s_stats_page == 0) {
+        lbl(st_title, "STATS", C_TEXT);
+        stats_fill_totals(t, sizeof(t));
+        lbl(st_rows, t, C_MUTED);
+        if (st_note) lv_obj_add_flag(st_note, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lbl(st_title, "ACCURACY", C_TEXT);
+        stats_fill_accuracy(t, sizeof(t));
+        lbl(st_rows, t, C_MUTED);
+        // A fresh LVGL label shows "Text": the footnote must be filled before
+        // it is unhidden (device test 2026-12-15 caught the placeholder).
+        lbl(st_note, "SOLO QUIZZES ONLY", C_FAINT);
+        if (st_note) lv_obj_clear_flag(st_note, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void enter_stats(void) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (st_scr) { lv_obj_delete(st_scr); st_scr = NULL; }
     s_scr = SCR_STATS;
+    s_stats_page = 0;   // every entry opens on the career totals page
     st_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(st_scr, lv_color_hex(C_BG), 0);
 
@@ -1865,25 +2106,6 @@ static void enter_stats(void) {
     lv_obj_set_style_text_font(st_title, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(st_title, lv_color_hex(C_TEXT), 0);
     lv_obj_align(st_title, LV_ALIGN_TOP_MID, 0, 8);
-    lv_label_set_text(st_title, "STATS");
-
-    uint32_t miss_total = ear_model_review_total(s_save.kind_miss);
-    uint8_t worst = 0;
-    for (int i = 1; i < (int)EAR_KIND_COUNT; i++) {
-        if (s_save.kind_miss[i] > s_save.kind_miss[worst]) worst = (uint8_t)i;
-    }
-    char t[160];
-    int n = snprintf(t, sizeof(t),
-        "STAGE %s\nXP %lu\nQUIZ OK %lu\nSING %lu\nDUETS %lu\nMELODIES %lu\n"
-        "COMBO %u  TREATS %lu\nMISS %lu",
-        ear_pet_stage_name(ear_pet_stage(s_save.xp)),
-        (unsigned long)s_save.xp, (unsigned long)s_save.answered,
-        (unsigned long)s_save.sing_pass, (unsigned long)s_save.duets,
-        (unsigned long)s_save.melodies, (unsigned)s_save.best_combo,
-        (unsigned long)s_save.treats, (unsigned long)miss_total);
-    if (miss_total > 0 && n > 0 && (size_t)n < sizeof(t) - 8) {
-        snprintf(t + n, sizeof(t) - (size_t)n, "  %s", EAR_KINDS[worst].label);
-    }
 
     st_rows = lv_label_create(st_scr);
     lv_obj_set_style_text_font(st_rows, &lv_font_montserrat_14, 0);
@@ -1892,16 +2114,30 @@ static void enter_stats(void) {
     lv_obj_align(st_rows, LV_ALIGN_TOP_MID, 0, 44);
     lv_obj_set_width(st_rows, 224);
     lv_label_set_long_mode(st_rows, LV_LABEL_LONG_WRAP);
-    lv_label_set_text(st_rows, t);
+
+    // Muted footnote, ACCURACY page only: the accuracy scope.
+    st_note = lv_label_create(st_scr);
+    lv_obj_set_style_text_font(st_note, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(st_note, lv_color_hex(C_FAINT), 0);
+    lv_obj_set_style_text_align(st_note, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(st_note, LV_ALIGN_TOP_MID, 0, 150);
+    lv_obj_add_flag(st_note, LV_OBJ_FLAG_HIDDEN);   // stats_refresh fills
 
     st_hint = hint_pill_create(st_scr);
-    hint_pill_set(st_hint, "OK BACK", NULL);
+    hint_pill_set(st_hint, "UP/DN PAGE", "OK BACK");
     lv_screen_load(st_scr);
+    stats_refresh();
     log_heap("stats");
 }
 
 static void stats_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
-    if (ev == BSP_BTN_CLICK && btn == BSP_BTN_OK) enter_home();
+    if (ev != BSP_BTN_CLICK) return;
+    if (btn == BSP_BTN_OK) {
+        enter_home();
+    } else if (btn == BSP_BTN_UP || btn == BSP_BTN_DOWN) {
+        s_stats_page ^= 1u;   // two pages: flip, labels update in place
+        stats_refresh();
+    }
 }
 
 // ---- SETUP ----
@@ -1930,6 +2166,7 @@ static void setup_refresh(void) {
 
 // Enter SETUP: volume row, reset hint row, keys hint.
 static void enter_setup(void) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (s1_scr) { lv_obj_delete(s1_scr); s1_scr = NULL; }
     s_scr = SCR_SETUP;
     s1_scr = lv_obj_create(NULL);
@@ -1961,6 +2198,7 @@ static void enter_setup(void) {
 static uint32_t s_reset_armed_at;   // ms timestamp when the page opened
 
 static void enter_reset_confirm(void) {
+    ear_fx_stop();   // v2.2: FX animations never outlive their screen
     if (rs_scr) { lv_obj_delete(rs_scr); rs_scr = NULL; }
     s_scr = SCR_RESET;
     s_reset_armed_at = (uint32_t)(esp_timer_get_time() / 1000);
@@ -1999,6 +2237,7 @@ static void reset_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
         s_save.dlvl = 1;
         s_save.rlvl = 1;
         s_save.vlvl = 1;
+        s_save.sclvl = s_save.cdlvl = 1;   // v2.2 listen-mode levels
         s_save.vol = vol;
         ear_store_save(&s_save);
         enter_home();
@@ -2035,24 +2274,33 @@ void ear_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
     case SCR_HOME:
         if (ev != BSP_BTN_CLICK) return;
         if (btn == BSP_BTN_UP) {
-            s_mode_card = (uint8_t)((s_mode_card + 11) % 12);
+            s_mode_card = (uint8_t)((s_mode_card + EAR_HOME_COUNT - 1)
+                                    % EAR_HOME_COUNT);
             home_refresh();
         } else if (btn == BSP_BTN_DOWN) {
-            s_mode_card = (uint8_t)((s_mode_card + 1) % 12);
+            s_mode_card = (uint8_t)((s_mode_card + 1) % EAR_HOME_COUNT);
             home_refresh();
         } else if (btn == BSP_BTN_OK) {
-            if (s_mode_card == 0) enter_quiz(EAR_MODE_INTERVAL);
-            else if (s_mode_card == 1) enter_quiz(EAR_MODE_CHORD);
-            else if (s_mode_card == 2) enter_sing();
-            else if (s_mode_card == 3) enter_duet();
-            else if (s_mode_card == 4) enter_dictation();
-            else if (s_mode_card == 5) enter_vs();
-            else if (s_mode_card == 6) enter_rhythm();
-            else if (s_mode_card == 7) enter_sightsing();
-            else if (s_mode_card == 8) enter_play();
-            else if (s_mode_card == 9) enter_review();
-            else if (s_mode_card == 10) enter_stats();
-            else enter_setup();
+            switch ((ear_home_t)s_mode_card) {
+            case EAR_HOME_INTERVAL:  enter_quiz(EAR_MODE_INTERVAL); break;
+            case EAR_HOME_CHORD:     enter_quiz(EAR_MODE_CHORD); break;
+            case EAR_HOME_SCALE:     enter_quiz(EAR_MODE_SCALE); break;
+            case EAR_HOME_CADENCE:   enter_quiz(EAR_MODE_CADENCE); break;
+            case EAR_HOME_SING:      enter_sing(); break;
+            case EAR_HOME_DUET:      enter_duet(); break;
+            case EAR_HOME_DICTATION: enter_dictation(); break;
+            case EAR_HOME_VS:        enter_vs(); break;
+            case EAR_HOME_RHY:       enter_rhythm(); break;
+            case EAR_HOME_SIGHTSING: enter_sightsing(); break;
+            case EAR_HOME_PLAY:      enter_play(); break;
+            case EAR_HOME_REVIEW:    enter_review(); break;
+            case EAR_HOME_STATS:     enter_stats(); break;
+            case EAR_HOME_SETUP:     enter_setup(); break;
+            // default: unreachable in practice (the modulo keeps
+            // s_mode_card below EAR_HOME_COUNT), but -Werror=switch counts
+            // EAR_HOME_COUNT itself as a value of the cast.
+            default:                 break;
+            }
         }
         break;
     case SCR_QUIZ: quiz_key(btn, ev); break;
@@ -2081,6 +2329,17 @@ void ear_ui_handle_audio(ear_audio_event_t *ev) {
     case SCR_SIGHTSING: ss_audio_ev(ev); break;
     default: break;   // HOME/RESULT/SETUP/RESET ignore worker events
     }
+}
+
+// Boot summary line for the serial log (v2.2): one-line snapshot of the
+// loaded save for the device-test tooling. Call after ear_ui_init; the
+// caller owns the buffer.
+void ear_ui_state_line(char *out, size_t n) {
+    snprintf(out, n, "xp=%lu ilvl=%u clvl=%u scl=%u cdl=%u miss=%lu",
+             (unsigned long)s_save.xp,
+             (unsigned)s_save.ilvl, (unsigned)s_save.clvl,
+             (unsigned)s_save.sclvl, (unsigned)s_save.cdlvl,
+             (unsigned long)ear_model_review_total(s_save.kind_miss));
 }
 
 // ---- init ----

@@ -15,6 +15,7 @@
 #include "ear_audio.h"
 #include "key_guard.h"
 #include "lvgl.h"
+#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
@@ -179,10 +180,17 @@ void app_main(void) {
         key_guard_sync_released(&s_key_guard, released);
     }
 
+    // v2.2: boot line carries the app version and a save snapshot ("EAR
+    // BUDDY ready" prefix stays verbatim - the device-test tooling greps
+    // for it). The snapshot is read inside the LVGL lock: s_save belongs to
+    // the UI task, and s_input_ready must not be true before the read.
+    char state[96] = "";
     if (bsp_lvgl_lock(1000)) {
         ear_ui_init(s_key_q);
+        ear_ui_state_line(state, sizeof(state));
         bsp_lvgl_unlock();
     }
     s_input_ready = true;
-    ESP_LOGI(TAG, "EAR BUDDY ready");
+    ESP_LOGI(TAG, "EAR BUDDY ready (%s) %s",
+             esp_app_get_description()->version, state);
 }
