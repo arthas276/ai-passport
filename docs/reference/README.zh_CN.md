@@ -51,13 +51,16 @@
 - [无 PSRAM 把视觉小说装进 8 MB](shinku-chen/packing-a-visual-novel-into-8mb-no-psram.zh_CN.md) — 在最大连续空闲块只有 7.7 KB 的前提下塞进 5.26 MB 图片包与 1.43 MB 剧本包：ROM inflate 为何不可用、3 KB 块上限及其压缩率代价、按设备原生几何打包，以及两次由固定上限导致的静默失败。
 
 - [Galgame 阅读器移植经验](shinku-chen/galgame-port-lessons.zh_CN.md) —— 十二部视觉小说共用的阅读器需求、打包与分带渲染能力、只在真机上才暴露的十二个缺陷（LVGL 9 标签换行模式、tjpgd 的 BGR 输出、`lv_image_set_src` 重置对象尺寸、带高之和超过屏幕导致 root 滚动条、每带独立缓冲、栈大小与吞点击的坑），以及发版前的验收清单。
+- [新一代 Galgame 批量移植经验](shinku-chen/newer-galgame-port-lessons.zh_CN.md) — 八部 2026 移植共用的规则：固定手环源、短按立即推进的按键语义、试读隔离、分带显示预算、永久进度分离、OP 降帧与源剧情图对账。
+- [AI Passport 网络音频流与内存预算](shinku-chen/network-audio-streaming.zh_CN.md) — 无 PSRAM 的 ESP32-C3 上从 HTTP 流到 ES8311 的有界播放链路：流式解码、I2S DMA 大小、真正会触发崩溃的 JSON/TLS 内存峰值，以及如何判断是哪一类预算先耗尽。
+- [AI Passport SoftAP 配网、DHCP 与强制门户](shinku-chen/softap-provisioning.zh_CN.md) — 带 DHCP、强制门户探测与有界 HTTP 表单的配网热点：启动 Wi-Fi 前要释放哪些资源、如何限制每一段请求长度，以及应先检查的故障特征。
 **应用档案：**
 
 - [音效钥匙扣](shinku-chen/voice-keychain/README.zh_CN.md) — 把 AI Passport 变成口袋音频播放器的音效钥匙扣。
 - [今天吃啥](shinku-chen/eat-what/README.zh_CN.md) — 按键驱动的食物轮盘，把 AI Passport 变成「今天吃什么」小转盘。
 - [四子棋](shinku-chen/connect-four/README.zh_CN.md) — 横屏 10 列 × 7 行的四子连珠游戏，带三档电脑难度、双人模式、合成音效与空闲自动深睡。
 - [飞鸟会长不肯认输](shinku-chen/asunabi/README.zh_CN.md) — 竖屏视觉小说阅读器，承载完整的 30 章故事（原作是小米手环快应用），带六个存档位、选章与自动阅读。
-- [沙耶之歌](shinku-chen/saya-no-uta/README.zh_CN.md) — 横屏视觉小说阅读器：44 章、3,828 段对白、3 个结局，全程离线，三个按键读完。
+- [沙耶之歌](shinku-chen/saya-no-uta/README.zh_CN.md) — 横屏视觉小说阅读器：44 章、4,078 段对白、3 个结局，全程离线，三个按键读完。
 - [亚托莉阅读器](shinku-chen/atri-reader/README.zh_CN.md) — 把完整《亚托莉 -My Dear Moments-》剧情装进 AI Passport 的竖屏视觉小说阅读器：34 章、1,069 幕、12,188 句对白、立绘跟说话人、三个结局，全程离线。
 - [星空列车与白的旅行](shinku-chen/starry-sky-railroad/README.zh_CN.md) — 把 39 章的同人移植剧本离线装进机身的竖屏视觉小说阅读器，立绘跟随说话人、每次换场景自动存档。
 - [千恋＊万花](shinku-chen/senren-banka/README.zh_CN.md) — 竖屏视觉小说阅读器，把整部剧情连通背景、立绘与事件插图装进设备，支持自动阅读、快进、跳过章节与多档存档。
@@ -75,6 +78,14 @@
 - [eden*](shinku-chen/port-eden/README.zh_CN.md) — 《eden\*》横屏阅读器：真机没有大块连续堆，所以用单图缩放铺满而不是分带。
 - [星之终途](shinku-chen/port-stella/README.zh_CN.md) — 21 章的《星之终途》横屏阅读器，本批分区最紧（99.20%）。
 - [纸上的魔法使](shinku-chen/port-paper/README.zh_CN.md) — 《纸上的魔法使》横屏阅读器：修正 BGR→RGB565 换序，CG 铺满比按画布高度运行时计算。
+- [天使☆騒々 RE-BOOT!](shinku-chen/tsxx-reboot/README.zh_CN.md) — 竖屏阅读器：61,436 页剧本、六条女主线、十五个结局，由原作的数据驱动分支系统驱动。
+- [死馆](shinku-chen/shinuyakata/README.zh_CN.md) — 无声竖屏阅读器：198 个运行页、17,409 条文本记录、56 组 CG；保留源中未解析节点，不虚构内容。
+- [星光咖啡馆与死神之蝶](shinku-chen/cafestella/README.zh_CN.md) — 横屏阅读器：923 个剧情节点、七个结局、五个后日谈，保留完整音频与 OP 视频，画面用三条 224×42 条带绘制。
+- [爱上火车·二六线](shinku-chen/maitetsu/README.zh_CN.md) — 横屏阅读器：二六线四章、35 张 CG、鉴赏室试读不授予永久结局，并保留完整 283.88 秒标题曲。
+- [9-nine- 九次九日九重色](shinku-chen/nine-kokoiro/README.zh_CN.md) — 横屏阅读器：17 章、两个二周目结局、30 个手动存档位，并把永久进度放在独立记录中。
+- [9-nine- 天色天歌天籁音](shinku-chen/nine-sorairo/README.zh_CN.md) — 横屏阅读器：21 章、22 组 CG，鉴赏室 OP 从本地资源包播放且不需要通关。
+- [9-nine- 春色春恋春熙风](shinku-chen/nine-haruiro/README.zh_CN.md) — 横屏阅读器：15 章、13 个选项、两个结局，对白与源剧情图逐行对账。
+- [9-nine- 雪色雪花雪之痕](shinku-chen/nine-yukiiro/README.zh_CN.md) — 横屏阅读器：23 章、47 个选项节点、两个结局，章节预览不会写入永久进度。
 
 ### PhoenixZHC
 
@@ -133,9 +144,30 @@
 
 ### arthas276
 
+**经验条目：**
+
+- [LVGL 的 CJK 断行与标签像素预算](arthas276/lvgl-cjk-text-layout-and-label-budgets.zh_CN.md) —— LVGL 在任意两个字形之间断行、没有行首禁则；标签的像素预算要从同行邻居推导；全字体并集的字形门禁挡不住「错字体里的缺字」，要按文件定 ASCII 规则。
+- [设备测试的存储镜像](arthas276/device-test-storage-images.zh_CN.md) —— 用 ESP-IDF 生成整块 NVS 分区镜像并刷到分区偏移，让设备测试从后期状态开始（差一次到里程碑、已静音、越界值），以及围绕它的串口操作纪律。
+- [离线生成 CJK 子集字体](arthas276/offline-cjk-subset-font-generation.zh_CN.md) —— 没有 bun 时再生成已提交的 LVGL 子集字体：npx 走 npm 缓存、由 node 直调 npx-cli.js、输出用相对路径，并用真正的覆盖检查自校验。
+- [网页联机：Web Bluetooth 与 Web Serial 双通道](arthas276/web-companion-link-ble-serial.zh_CN.md) —— 实测的那台 Windows 11 上网页发起不了蓝牙配对（先在系统设置里配对；失败的尝试可能卡住配对服务）、`requestDevice()`/`requestPort()` 前的 5 秒用户手势窗口、NimBLE 恢复加密时也报 pairing complete、串口 DTR/RTS 在关闭端口时复位板子、配套网页托管在 GitHub Pages，以及合并镜像刷写可能清空用户数据。
+
 **应用档案：**
 
-- [口袋密码卡](arthas276/pocket-password-card/README.zh_CN.md) —— 离线派生密码卡：128-bit 种子生成固定 8 × 10 字符网格，站点=行+列+长度+模式，密码默认遮蔽 8 秒显示；PIN 模式永不印上钱包卡，种子 CRC-8 校验加机上录入实现免电脑换机迁移。
+- [口袋密码卡](arthas276/pocket-password-card/README.zh_CN.md) —— 离线派生密码卡：128-bit 种子生成固定 8 × 10 字符网格，站点=行+列+长度+模式，密码默认遮蔽 8 秒显示；PIN 值不出现在卡上；种子 CRC-8 校验加机上录入实现免电脑换机迁移；v1.3 新增电脑联机（Web Serial 与 Web Bluetooth）、可打印钱包卡（标题、网格和可选的校验码页脚——没有站点清单，没有种子）与夜航蓝配色。
+- [CHEER 夸夸精灵](arthas276/cheer/README.zh_CN.md) —— 全离线的夸夸卡小伙伴：224 张手写卡分九个场景、不放回的夸夸袋抽取，11 行场景选择器、心爱收藏、六阶段提亮灯笼加七档光辉段位、静音开关，收卡数/场景/收藏/静音全部存进 NVS。
+
+### jakegu10086
+
+**应用档案：**
+
+- [物理题闯关](jakegu10086/physics-quiz/README.zh_CN.md) — 60 道离线物理题，每轮随机抽 10 道，提交即判分并给出一句话解析，最后按正确率结算本轮成绩。
+
+### lewangdev
+
+**经验条目：**
+
+- [游戏与动画怎样绕过 LVGL，直接写入 RGB565 帧缓冲](lewangdev/direct-rgb565-games.zh_CN.md) —— 用条带送屏，等 DMA 传完再复用对应行，按场景实测帧耗时。
+- [在游戏中使用陀螺仪和加速度计](lewangdev/motion-input-games.zh_CN.md) —— 校准握姿，让飞机随手转动、跑酷换道保持稳定，并识别一次晃动。
 
 ## 新增经验条目
 
