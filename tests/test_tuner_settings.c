@@ -1,4 +1,7 @@
 // Host tests for tuner_settings: defaults, sanitisation, transpose cycling.
+#ifdef NDEBUG
+#error "this test is meaningless without assert()"
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

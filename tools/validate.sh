@@ -101,7 +101,15 @@ run_static_checks() {
     fi
     # Tuner host tests (feature/tuner): the pure modules are always present
     # on this branch, so they run unconditionally after the shared tests.
-    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_tuner_pitch.c main/tuner_pitch.c -lm         -o "${test_dir}/test_tuner_pitch"
+    # The device compiles tuner_pitch.c with -O2 (main/CMakeLists.txt), so
+    # every host test that links it runs at -O2 too; contraction stays off
+    # so a host with FMA cannot fold a*b+c the way the C3 does not. Some
+    # host compilers (zig cc) define NDEBUG in optimised builds, which
+    # would compile every assert() away: -UNDEBUG keeps them active.
+    tuner_opt=(-O2 -UNDEBUG -ffp-contract=off)
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain "${tuner_opt[@]}" \
+        tests/test_tuner_pitch.c main/tuner_pitch.c -lm \
+        -o "${test_dir}/test_tuner_pitch"
     "${test_dir}/test_tuner_pitch"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_tuner_modes.c main/tuner_modes.c         -o "${test_dir}/test_tuner_modes"
     "${test_dir}/test_tuner_modes"
@@ -109,6 +117,50 @@ run_static_checks() {
         tests/test_tuner_settings.c main/tuner_settings.c main/tuner_modes.c \
         -o "${test_dir}/test_tuner_settings"
     "${test_dir}/test_tuner_settings"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain "${tuner_opt[@]}" \
+        tests/test_tuner_logic.c main/tuner_logic.c main/tuner_modes.c \
+        main/tuner_pitch.c -lm \
+        -o "${test_dir}/test_tuner_logic"
+    "${test_dir}/test_tuner_logic"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain -Itests/nvs_stubs \
+        tests/test_tuner_store.c main/tuner_store.c main/tuner_settings.c \
+        main/tuner_modes.c tests/nvs_stubs/fake_nvs.c \
+        -o "${test_dir}/test_tuner_store"
+    "${test_dir}/test_tuner_store"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain "${tuner_opt[@]}" \
+        tests/test_tuner_pitch_low.c main/tuner_pitch.c main/tuner_logic.c \
+        main/tuner_modes.c -lm \
+        -o "${test_dir}/test_tuner_pitch_low"
+    "${test_dir}/test_tuner_pitch_low"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_tuner_idle.c \
+        -o "${test_dir}/test_tuner_idle"
+    "${test_dir}/test_tuner_idle"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_tuner_stats.c \
+        -o "${test_dir}/test_tuner_stats"
+    "${test_dir}/test_tuner_stats"
+    # Capture-task lifecycle: the real tuner_audio.c on the fake FreeRTOS
+    # runtime of the demo tests, plus tests/tuner_stubs for the queue
+    # boundary and ESP_LOG_LEVEL the demo stubs do not provide.
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain "${tuner_opt[@]}" \
+        -Itests/tuner_stubs -Itests/demo_stubs \
+        tests/test_tuner_audio.c main/tuner_pitch.c -lm \
+        -o "${test_dir}/test_tuner_audio"
+    "${test_dir}/test_tuner_audio"
+    # UP/DOWN key-chain recovery against a line-by-line transcription of the
+    # key-lock decoder and the button library state machine (same include set
+    # as test_bsp_button): fixed scenarios and random timing sets at three
+    # poll cadences, with and without handling-delay jitter.
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "${tuner_opt[@]}" \
+        -Itests/bsp_stubs -Icomponents/bsp/include -Imain \
+        tests/test_tuner_keys.c \
+        -o "${test_dir}/test_tuner_keys"
+    "${test_dir}/test_tuner_keys"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain "${tuner_opt[@]}" \
+        tests/test_tuner_synth.c main/tuner_pitch.c -lm \
+        -o "${test_dir}/test_tuner_synth"
+    "${test_dir}/test_tuner_synth"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Icomponents/bsp/src \
         tests/test_bsp_display_rounding.c components/bsp/src/bsp_display_rounding.c \
         -o "${test_dir}/test_bsp_display_rounding"
@@ -155,6 +207,9 @@ run_static_checks() {
         done
     fi
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_battery_profile.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_tuner_text_width.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_tuner_ui_pins.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_tuner_sleep_contract.py
     if [[ "${demo_present}" == 1 ]]; then
         PYTHONDONTWRITEBYTECODE=1 python3 tests/test_deep_sleep_contract.py
         PYTHONDONTWRITEBYTECODE=1 python3 tests/test_key_wake_contract.py

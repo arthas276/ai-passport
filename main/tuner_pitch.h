@@ -2,8 +2,23 @@
 #pragma once
 #include "tuner.h"
 
-// Detect F0 of one frame (n == TUNER_PITCH_FRAME @ TUNER_PITCH_SR).
-// Returns hz (0 when unvoiced/uncertain) + confidence.
+// Detect F0 of one buffer (n >= TUNER_PITCH_FRAME @ TUNER_PITCH_SR).
+// v1.4: the main path scans only the newest TUNER_PITCH_FRAME samples over
+// TUNER_PITCH_FMIN..TUNER_PITCH_FMAX; when it is unvoiced, reports below
+// TUNER_PITCH_LOW_SPLIT, its winning lag fails the far-period support
+// check (lag_min shoulder of a much lower fundamental), or it is rejected
+// just BELOW its floor, the whole window is decimated by
+// TUNER_PITCH_LOW_DECIM and re-scanned - windowed (Hann), lag-normalized -
+// over the bass range TUNER_PITCH_FMIN_LOW..TUNER_PITCH_FMAX_LOW (at most
+// the newest TUNER_PITCH_LOW_WINDOW samples take part). Estimates rejected
+// ABOVE the ceiling keep the v1.3 empty readout. The bass path's divisor
+// recheck reaches below its own floor, so a mid/high note aliased onto one
+// of its period multiples is vetoed (empty) instead of hijacking the
+// readout. Pick rule: the low result
+// wins when it is valid and the main path is empty, or the main path
+// landed well above it (a harmonic), or the two agree within 3% (then the
+// windowed bass scan is the more precise one).
+// Returns hz (0 when unvoiced/uncertain) + confidence of the chosen path.
 tuner_pitch_result_t tuner_pitch_detect(const int16_t *pcm, int n);
 // Median of the last three raw detections (display/judgement smoothing).
 float tuner_pitch_median3(float a, float b, float c);

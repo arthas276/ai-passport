@@ -53,3 +53,16 @@ esp_err_t tuner_store_save(const tuner_settings_t *s) {
     nvs_close(h);
     return err;
 }
+
+esp_err_t tuner_store_save_mode(uint8_t mode) {
+    if (mode >= TUNER_MODE_COUNT) return ESP_ERR_INVALID_ARG;
+    esp_err_t err = ensure_nvs();
+    if (err != ESP_OK) return err;
+    nvs_handle_t h;
+    err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(h, K_MD, mode);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}

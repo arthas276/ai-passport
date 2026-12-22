@@ -1,5 +1,8 @@
 // Host test for the tuner pitch detector: range sweep, octave safety,
 // median-3, note naming, gates.
+#ifdef NDEBUG
+#error "this test is meaningless without assert()"
+#endif
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>

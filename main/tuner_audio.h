@@ -22,6 +22,19 @@ typedef struct {
 // Create the worker. event_q receives tuner_event_t.
 esp_err_t tuner_audio_init(QueueHandle_t event_q);
 
+// Stop the worker and join it. Ownership: the audio data path (read/write,
+// sleep and format) belongs to the capture task while it runs, so once
+// tuner_audio_stop() has returned ESP_OK the caller may call
+// bsp_audio_sleep() / bsp_audio_prepare_deep_sleep() (bsp_audio_sleep()
+// frees the codec device; a task still inside bsp_audio_read() would then
+// read the freed object). The output volume is the one call made from the
+// input task (tuner_audio_set_volume, and app_main once at boot); it
+// shares no mutable state with the data path and must stay on that task.
+// The task confirms within TUNER_AUDIO_STOP_MS; on ESP_ERR_TIMEOUT the
+// task handle stays valid and a later retry is safe. Returns ESP_OK when
+// no task is running (never started or already stopped).
+esp_err_t tuner_audio_stop(void);
+
 // Play the lock chime (queues; capture pauses until TUNER_EV_CUE_DONE).
 void tuner_audio_cue(void);
 

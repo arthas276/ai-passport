@@ -17,6 +17,10 @@ jmp_buf test_worker_park;
 char test_status[160];
 unsigned test_read_calls, test_write_calls, test_read_fail_at, test_write_fail_at;
 void (*test_read_hook)(void);
+void (*test_write_hook)(void);
+unsigned test_read_cap = 100000;   /* runaway capture loop guard for host tests */
+unsigned test_write_cap = 100000;  /* same guard for the playback/write path */
+TickType_t test_last_take_ticks;   /* ticks of the last xSemaphoreTake */
 struct test_ble_hs_cfg ble_hs_cfg;
 int test_nimble_deinit_result, test_nimble_stop_result, test_nimble_name_result;
 unsigned test_nimble_deinits, test_nimble_stops;
@@ -131,6 +135,9 @@ esp_err_t bsp_audio_set_format(uint32_t hz, uint8_t bits, uint8_t channels) {
 }
 void bsp_audio_set_volume(uint8_t percent) { (void)percent; }
 esp_err_t bsp_audio_read(void *pcm, size_t bytes) {
+    /* A capture task that never checks its stop flag spins here forever;
+     * fail the test instead of hanging the gate. */
+    assert(test_read_calls < test_read_cap);
     test_read_calls++;
     if (test_read_hook) test_read_hook();
     if (test_read_calls == test_read_fail_at) return ESP_FAIL;
@@ -139,6 +146,11 @@ esp_err_t bsp_audio_read(void *pcm, size_t bytes) {
 }
 esp_err_t bsp_audio_write(const void *pcm, size_t bytes) {
     (void)pcm; (void)bytes;
+    /* A tone/chime loop that never terminates (wrong duration math, a
+     * broken stop) spins here forever; fail the test instead of hanging
+     * the gate, exactly like the read-path cap above. */
+    assert(test_write_calls < test_write_cap);
+    if (test_write_hook) test_write_hook();
     return ++test_write_calls == test_write_fail_at ? ESP_FAIL : ESP_OK;
 }
 
@@ -206,8 +218,8 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t sem) {
     return pdTRUE;
 }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, TickType_t ticks) {
-    (void)ticks;
     assert(sem && !sem->deleted);
+    test_last_take_ticks = ticks;
     if (!sem->available && test_auto_ack) test_run_worker(test_latest_task);
     if (!sem->available) return pdFALSE;
     sem->available = false;

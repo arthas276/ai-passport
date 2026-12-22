@@ -29,6 +29,11 @@ const STRINGS = [
   ["STR_MODE_UKULELE", "尤克里里"],
   ["STR_MODE_VIOLIN", "小提琴"],
   ["STR_MODE_VOICE", "人声"],
+  ["STR_MODE_BASS", "贝斯"],
+  ["STR_MODE_BASS5", "五弦贝斯"],
+  ["STR_MODE_CELLO", "大提琴"],
+  ["STR_MODE_VIOLA", "中提琴"],
+  ["STR_MODE_BANJO", "班卓琴"],
   ["STR_STATUS_LOW", "偏低"],
   ["STR_STATUS_HIGH", "偏高"],
   ["STR_STATUS_INTUNE", "准了"],
@@ -37,7 +42,8 @@ const STRINGS = [
   ["STR_AUX_RANGE", "音域"],
   ["STR_HINT_FROZEN", "已暂停 OK 继续"],
   ["STR_HINT_REF", "上下选弦 长按上 参考音"],
-  ["STR_HINT_BASIC", "OK 暂停 长按OK 模式"],
+  ["STR_HINT_REF_FREE", "长按上 A4 参考音"],
+  ["STR_HINT_BASIC", "OK 暂停 长按OK 选乐器"],
   ["STR_HINT_SET", "长按下 设置"],
   ["STR_SET_TITLE", "设置"],
   ["STR_SET_A4", "A4 基准"],
@@ -48,6 +54,9 @@ const STRINGS = [
   ["STR_TP_EB", "降E"],
   ["STR_TP_F", "F"],
   ["STR_SET_FOOT", "OK 调整 · 长按OK 保存"],
+  ["STR_PICK_TITLE", "选乐器"],
+  ["STR_PICK_FOOT", "OK 确定 · 长按OK 取消"],
+  ["STR_SAVE_FAILED", "保存失败"],
 ];
 const charset = [...new Set(STRINGS.join("") + SAMPLES.join(""))].filter((c) => c !== "\n").join("");
 if (charset.includes('"') || charset.includes("\\")) process.exit(2);
