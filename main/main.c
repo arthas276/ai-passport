@@ -1,4 +1,9 @@
 // main.c - BREATHE entry: BSP init -> UI boot -> input/audio dispatch.
+// The input task runs a ~100 ms poll beat: each iteration handles one
+// queued event (key events carry their driver-report instant so the
+// breath_keys.h recovery judges on report times, not handling times),
+// then advances the key-chain long-press recovery (breath_ui_poll) and
+// only then releases the LVGL lock.
 #include "bsp_i2c.h"
 #include "bsp_display.h"
 #include "bsp_button.h"
@@ -11,11 +16,13 @@
 #include "lvgl.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include <stdio.h>
 
 static const char *TAG = "main";
 
@@ -28,6 +35,7 @@ typedef struct {
     app_ev_kind_t kind;
     bsp_btn_t btn;               // APP_EV_KEY
     bsp_btn_ev_t ev;             // APP_EV_KEY
+    int64_t when_us;             // APP_EV_KEY: driver-report instant
     breath_audio_event_t audio;  // APP_EV_AUDIO
 } app_event_t;
 
@@ -72,7 +80,9 @@ static void enter_deep_sleep(void) {
     // fall asleep, so refuse while the button is still down.
     int mv = bsp_button_read_mv();
     if (mv >= 0 && mv < BSP_BTN_MV_RELEASED_MIN) {
-        log_sleep_refusal("key held");
+        char why[40];
+        snprintf(why, sizeof(why), "key held (%d mV)", mv);
+        log_sleep_refusal(why);
         return;
     }
 
@@ -143,18 +153,35 @@ static void enter_deep_sleep(void) {
     esp_restart();
 }
 
+// Single UI-mutation loop. The 100 ms wait gives the loop its poll beat:
+// idle time and the key-chain long-press recovery (breath_ui_poll) advance
+// on timeout wakeups as well as on events, so a held chain press is judged
+// within ~100 ms even when nothing else is happening.
 static void input_task(void *arg) {
     (void)arg;
     app_event_t e;
     for (;;) {
-        if (xQueueReceive(s_app_q, &e, portMAX_DELAY) != pdTRUE) continue;
+        bool have_event = xQueueReceive(s_app_q, &e, pdMS_TO_TICKS(100))
+                          == pdTRUE;
         if (!bsp_lvgl_lock(500)) continue;
-        switch (e.kind) {
-        case APP_EV_KEY:   breath_ui_handle_key(e.btn, e.ev); break;
-        case APP_EV_AUDIO: breath_ui_handle_audio(&e.audio); break;
-        case APP_EV_SEC:   breath_ui_on_second(); break;
-        default: break;
+        if (have_event) {
+            switch (e.kind) {
+            case APP_EV_KEY:
+                breath_ui_handle_key(e.btn, e.ev, e.when_us);
+                break;
+            case APP_EV_AUDIO: breath_ui_handle_audio(&e.audio); break;
+            case APP_EV_SEC:   breath_ui_on_second(); break;
+            default: break;
+            }
         }
+        // A key event already queued was reported before this poll ran
+        // (the queue is FIFO): hand it to the recovery first - it may be
+        // the RELEASE that ends the press - instead of letting the
+        // long-press recovery judge that press on the poll instant.
+        app_event_t next;
+        bool keys_pending = xQueuePeek(s_app_q, &next, 0) == pdTRUE
+                            && next.kind == APP_EV_KEY;
+        breath_ui_poll(keys_pending);
         bsp_lvgl_unlock();
         // Idle policy (breath_idle.h): sleep is decided outside the lock so
         // enter_deep_sleep can take it again on its own terms.
@@ -185,16 +212,21 @@ static void sec_timer_cb(void *arg) {
 // Button callbacks run on the shared esp_timer task; enqueue only.
 static void on_key(bsp_btn_t btn, bsp_btn_ev_t ev, void *user) {
     (void)user;
+    // The driver-report instant, taken once at the top: it stamps the
+    // event (when_us below) and consumes the wake guard on the same
+    // clock. breath_keys.h judges press/release gaps on these stamps, so
+    // the input task's later handling delay stays out of the key timing.
+    const int64_t now = esp_timer_get_time();
     // Consume the guard before the readiness check: a release can arrive
     // after the post-init voltage sample but before input dispatch is
     // ready, and dropping it here would leave the guard armed to swallow
     // the next real press.
-    if (key_guard_consume(&s_key_guard, ev == BSP_BTN_RELEASE,
-                          esp_timer_get_time())) {
+    if (key_guard_consume(&s_key_guard, ev == BSP_BTN_RELEASE, now)) {
         return;
     }
     if (!s_input_ready || !s_app_q) return;
-    app_event_t e = { .kind = APP_EV_KEY, .btn = btn, .ev = ev };
+    app_event_t e = { .kind = APP_EV_KEY, .btn = btn, .ev = ev,
+                      .when_us = now };
     (void)xQueueSend(s_app_q, &e, 0);
 }
 

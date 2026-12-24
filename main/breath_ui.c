@@ -9,11 +9,13 @@
 // app event so no LVGL access happens from timer callbacks.
 #include "breath_ui.h"
 #include "breath_idle.h"
+#include "breath_keys.h"
 #include "breath_store.h"
 #include "breath_strings.h"   // v1.4 generated Chinese UI strings
 #include "bsp_battery.h"
 #include "bsp_display.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "lvgl.h"
 #include <stdio.h>
 
@@ -79,6 +81,12 @@ static bool s_stopping;             // STOP sent, waiting for EV_DONE
 static breath_idle_t s_idle;        // idle policy (breath_idle.h, v1.5)
 static uint8_t s_dim_pct;           // backlight percent DIM falls to; 100 = never dim
 static bool s_backlight_low;        // backlight is below 100% by idle rules
+// UP/DOWN key-chain recovery (v1.5, design 2): the driver swallows fast
+// press chains, so each key owns one breath_keys_t. Indexed by the stable
+// BSP order (bsp_button.h); OK bypasses the recovery entirely.
+static breath_keys_t s_keys[2];
+_Static_assert(BSP_BTN_UP == 0 && BSP_BTN_DOWN == 1,
+               "s_keys is indexed by the fixed BSP UP/DOWN order");
 static uint32_t s_sum_cycles, s_sum_ms;
 static bool s_milestone_hit;        // SUMMARY: a milestone was crossed
 static uint32_t s_milestone_min;    // the threshold that was reached
@@ -96,9 +104,12 @@ static lv_obj_t *s_phase, *s_orb, *s_ring, *s_count, *s_cyc, *s_clock;
 // session and on the summary that follows it (night 12%, screen-off 0%),
 // 30% everywhere else; 100 = never dim. A key only peeks at full
 // brightness, so wake() must come back to this level, not to a plain 30%.
+// An aborted session (0 ms, nothing heard) ends on a lit summary whatever
+// the glow setting, so the summary ignores the glow level for it.
 static uint8_t dim_target(void) {
     if (s_scr_id == SCR_SESSION || s_scr_id == SCR_SUMMARY) {
-        if (s_save.glow != 0u) return GLOW_PCT[s_save.glow];
+        const bool aborted = (s_scr_id == SCR_SUMMARY && s_sum_ms == 0u);
+        if (s_save.glow != 0u && !aborted) return GLOW_PCT[s_save.glow];
         return s_scr_id == SCR_SESSION ? 100u : 30u;
     }
     return 30u;
@@ -694,27 +705,12 @@ static void wake(void) {
     s_backlight_low = false;
 }
 
-void breath_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
-    wake();
-
-    if (s_scr_id == SCR_SESSION) {
-        if (ev == BSP_BTN_LONG && btn == BSP_BTN_OK && !s_stopping) {
-            s_stopping = true;
-            breath_audio_session_stop();
-        }
-        return;
-    }
-    if (ev == BSP_BTN_LONG && btn == BSP_BTN_OK) {
-        // VOLUME discards its live value; SETTINGS returns HOME; EDIT
-        // discards the pace edits and returns to SETTINGS.
-        if (s_scr_id == SCR_VOLUME) enter_settings();
-        else if (s_scr_id == SCR_SETTINGS) enter_home();
-        else if (s_scr_id == SCR_EDIT) enter_settings();
-        else if (s_scr_id == SCR_STATS) enter_settings();   // v1.4
-        return;
-    }
-    if (ev != BSP_BTN_CLICK) return;
-
+// Screen dispatch for a single click (handle_click): moved verbatim out
+// of breath_ui_handle_key when the UP/DOWN key-chain recovery
+// (breath_keys.h, v15-design.md 2) moved the dispatch to the events the
+// recovery module hands back. Serves driver clicks and replayed ones
+// alike.
+static void handle_click(bsp_btn_t btn) {
     switch (s_scr_id) {
     case SCR_HOME:
         if (btn == BSP_BTN_UP) {
@@ -816,6 +812,75 @@ void breath_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
     }
 }
 
+void breath_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t ev, int64_t when_us) {
+    wake();
+
+    if (s_scr_id == SCR_SESSION) {
+        if (ev == BSP_BTN_LONG && btn == BSP_BTN_OK && !s_stopping) {
+            s_stopping = true;
+            breath_audio_session_stop();
+        }
+        return;
+    }
+    if (ev == BSP_BTN_LONG && btn == BSP_BTN_OK) {
+        // VOLUME discards its live value; SETTINGS returns HOME; EDIT
+        // discards the pace edits and returns to SETTINGS.
+        if (s_scr_id == SCR_VOLUME) enter_settings();
+        else if (s_scr_id == SCR_SETTINGS) enter_home();
+        else if (s_scr_id == SCR_EDIT) enter_settings();
+        else if (s_scr_id == SCR_STATS) enter_settings();   // v1.4
+        return;
+    }
+    if (btn != BSP_BTN_OK) {
+        // UP/DOWN first go through the key-chain recovery (breath_keys.h):
+        // only what it hands back is dispatched - the original event is
+        // among the outputs, never dispatched in addition. Of that output
+        // only CLICK moves the selection: UP/DOWN holds and double clicks
+        // have no action on these screens, so LONG/DOUBLE are dropped.
+        // when_us is the driver-report instant stamped at enqueue
+        // (main.c), so the wait for the LVGL lock cannot skew the key
+        // timing. In a session nothing is fed: the early return above
+        // keeps the session screen key-silent for UP/DOWN, as in v1.4.
+        breath_keys_out_t out;
+        int n = breath_keys_feed(&s_keys[btn], ev, when_us, &out);
+        for (int i = 0; i < n; i++) {
+            if (out.ev[i] == BSP_BTN_CLICK) handle_click(btn);
+        }
+        return;
+    }
+    if (ev != BSP_BTN_CLICK) return;   // OK: CLICK only, as in v1.4
+    handle_click(btn);
+}
+
+// Key-chain long-press recovery beat (v15-design.md 2): while a chain
+// press (count >= 2) is still held past the long threshold,
+// breath_keys_long_due reports the missing CLICKs plus one LONG early -
+// the library's repeat chain has no long branch, so nothing would ever
+// arrive. LONG/DOUBLE are dropped (no UP/DOWN hold action exists); the
+// CLICKs step the screen when not in a session, after wake() counts the
+// recovered press as key activity. Skipped while a key event is already
+// queued (keys_pending): that event - possibly the RELEASE ending the
+// press - must be fed before the still-held press is judged on the poll
+// instant; it is handled on the next loop iteration and its own RELEASE
+// replay keeps the RELEASE-time judgement as the backstop.
+void breath_ui_poll(bool keys_pending) {
+    if (keys_pending) return;
+    for (int i = 0; i < 2; i++) {
+        breath_keys_out_t out;
+        int n = breath_keys_long_due(&s_keys[i], esp_timer_get_time(), &out);
+        if (n > 0) {
+            wake();
+            if (s_scr_id != SCR_SESSION) {
+                for (int j = 0; j < n; j++) {
+                    if (out.ev[j] == BSP_BTN_CLICK) {
+                        handle_click((bsp_btn_t)i);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void breath_ui_handle_audio(const breath_audio_event_t *ev) {
     if (s_scr_id != SCR_SESSION) return;   // stale tick after exit
     if (ev->kind == BREATH_AUDIO_EV_TICK) {
@@ -843,16 +908,21 @@ void breath_ui_handle_audio(const breath_audio_event_t *ev) {
     enter_summary();
     // v1.5: end-of-session backlight follows the glow setting. Order is
     // fixed: enter_summary resets the idle stretch, then it is restarted
-    // (or handed to dark rest) here.
+    // (or handed to dark rest) here. An aborted session (the audio format
+    // could not be set) ran 0 ms and no chime was heard, so it ends like a
+    // bright one: a lit summary instead of a silent black screen that only
+    // looks like a dead battery. dim_target() applies the same rule to the
+    // level a key returns to.
     breath_idle_session(&s_idle, false);
-    if (s_save.glow == 2u) {            // screen-off: stay dark, short sleep
+    const uint8_t glow = (s_sum_ms == 0u) ? 0u : s_save.glow;
+    if (glow == 2u) {                   // screen-off: stay dark, short sleep
         bsp_display_backlight(0);
         s_backlight_low = true;
         breath_idle_dark_rest(&s_idle);
-    } else if (s_save.glow == 1u) {     // night glow: rest at 12%, not glaring
+    } else if (glow == 1u) {            // night glow: rest at 12%, not glaring
         bsp_display_backlight(GLOW_PCT[1]);
         s_backlight_low = true;
-    } else {                            // bright: same as v1.4
+    } else {                            // bright (or aborted): same as v1.4
         bsp_display_backlight(100);
         s_backlight_low = false;
     }
@@ -873,6 +943,8 @@ bool breath_ui_sleep_due(void) {
 }
 
 void breath_ui_init(void) {
+    breath_keys_reset(&s_keys[0]);
+    breath_keys_reset(&s_keys[1]);
     breath_store_load(&s_save);
     breath_engine_init();      // runtime table defaults before any use
     apply_custom();            // store -> YOURS slot + live sub

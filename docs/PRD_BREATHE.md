@@ -2,10 +2,24 @@
 
 # BREATHE - Pocket Breathing Coach
 
-> Status: Ready for firmware implementation
+> Status: v1.4 released (community revision 6511, 2026-11-22); v1.5 in development
 > Hardware: FoloToy AI Passport (ESP32-C3, 240x320 ST7789P3, 3 ADC buttons, ES8311)
-> Target branch: feature/breathe (from upstream main, post PR #107)
-> PRD version: v1.4 (2026-11-22: Chinese UI + overview pass - the whole
+> Target branch: feature/breathe (from upstream main; v1.5 merges upstream
+> main at b2c65ce, PR #160)
+> PRD version: v1.5 (2026-12-23: night-and-power pass - deep sleep after
+> 10 idle minutes outside a session: waking is a reset, any key is back on
+> HOME in about 1 s and the wake key triggers nothing; a running session
+> never sleeps. With the glow setting DARK the screen stays off when a
+> session ends and the device sleeps after 2 minutes (an empty session that
+> ends at 0 ms because the audio cannot start is the exception: its summary
+> is lit like BRIGHT); NIGHT ends on the
+> summary at 12%; any key peeks at 100% and the screen returns to its own
+> level after 10 s. HOME selects the last completed rhythm at boot and
+> after wake. The summary pace line is in Chinese. UP/DOWN get the tuner's
+> key-chain recovery: presses at least about 0.12 s apart count one by one;
+> a single held key still does nothing. Pure modules breath_idle.h and
+> breath_keys.h with host tests; the deep-sleep entry order is pinned by
+> tests/test_breath_sleep_contract.py); v1.4 (2026-11-22: Chinese UI + overview pass - the whole
 > interface in Chinese on a generated 20 px WenKai subset
 > (tools/breathe/gen_assets.mjs, 119 glyphs, digits seeded for
 > runtime-formatted values; numeric readouts stay on Montserrat); palette
@@ -55,6 +69,12 @@
   v1.4 UI text is Chinese on the generated 20 px WenKai subset
   (breath_font_20.c + breath_strings.h from tools/breathe/gen_assets.mjs)
 - No RTC -> no dates, no streaks; persistence is lifetime counters only
+- Deep sleep (v1.5) follows the tuner's board-proven flow: refused while a
+  key is held or a session runs; stop the 1 Hz timer -> hand the button back
+  to a digital input -> arm low-level GPIO wake -> suspend the fuel gauge,
+  the codec, the I2S pins and the shared I2C pins -> hold the LVGL lock and
+  suspend the panel -> sleep. The audio worker blocks on its job queue
+  between sessions and does not touch the codec then
 - Continuous-playback feed-latency rule (hardware guide 8.1): NVS writes and
   volume changes happen only outside playback; DMA budget is 90 ms and the
   integer synth keeps >10x realtime render headroom
@@ -81,9 +101,12 @@ inhale -> hold -> top-up (INHALE2, SIGH preset only) -> exhale -> hold2.
   same 8-row 33 px layout (7 patterns + SETUP), with sub-lines (phase
   durations / live YOURS summary / the SETUP row's live duration+glow
   values); footer lifetime stats "N min - N cycles" (numeric,
-  Montserrat). UP/DOWN move the selection (wrap), OK enters (YOURS
-  starts like any preset). 10 s idle dims to 30% (repo power
-  convention); any key wakes.
+  Montserrat). v1.5: the rhythm of the last completed session is selected
+  at boot and after wake (the first row until one has finished). UP/DOWN
+  move the selection (wrap; rapid presses count one by one since v1.5), OK
+  enters (YOURS starts like any preset). 10 s idle dims to 30% (repo power
+  convention), any key wakes the backlight; 10 idle minutes end in deep
+  sleep (v1.5).
 - SETUP (v1.4): five rows at a 44 px pitch - duration (free / 1 / 3 / 5
   minutes, OK cycles), glow (bright / night / dark, OK cycles), volume
   (OK opens the big screen), YOURS (live sub shows the custom summary,
@@ -103,22 +126,29 @@ inhale -> hold -> top-up (INHALE2, SIGH preset only) -> exhale -> hold2.
   elapsed M:SS
   (timed sessions count down the remaining time instead). Backlight starts
   at 100%; with GLOW NIGHT/DARK it settles to 12% / 0% after 10 s idle and
-  any key peeks back to full. OK long-press ends it (soft rising chime) and
-  opens SUMMARY. A timed session ends by itself at the first inhale start
-  after the guided target - never cutting a breath cycle in half.
-- SUMMARY: this session (cycles, time, pace in cycles/min when >=1 min)
-  plus lifetime totals and, when crossed, the milestone line
-  "MILESTONE! N MIN"; stats are persisted here, once, after playback has
-  stopped; OK returns HOME.
+  any key peeks back to full (settling to the level again 10 s later). A
+  running session never sleeps (v1.5). OK long-press ends it (soft rising
+  chime) and opens SUMMARY. A timed session ends by itself at the first
+  inhale start after the guided target - never cutting a breath cycle in
+  half.
+- SUMMARY: this session (cycles, time, pace in cycles/min when >=1 min - a
+  Chinese line since v1.5) plus lifetime totals and, when crossed, the
+  milestone line; stats are persisted here, once, after playback has
+  stopped; OK returns HOME. v1.5: the backlight at the end follows the glow
+  setting - BRIGHT 100% then 30% after 10 s (as v1.4), NIGHT rests at 12%,
+  DARK stays off and the device sleeps after 2 minutes (the end chime is
+  the completion cue; a key lights the summary). Exception: an empty
+  session that ends at 0 ms because the audio cannot start ignores the glow
+  setting and shows a lit summary, as BRIGHT.
 - STATS (v1.4): read-only overview reached from the fifth SETUP row; a
   last-session line (pattern + minutes, or an empty-state line before the
   first session) plus seven per-pattern guided-minute rows. OK returns to
   SETUP. Per-pattern minutes and the last-session record are written with
   the other stats at session end, outside playback.
-- Audio guidance: inhale = soft glide ~G3->D4 (196->294 Hz), exhale reversed,
-  holds fade to silence; end chime E5->A5; volume follows the setting.
-  Glide range A3->E4 (220->330 Hz); a SIGH top-up glides E4->G4
-  (330->392 Hz) and patterns with a top-up exhale from G4 down to A3.
+- Audio guidance: inhale = soft glide A3->E4 (220->330 Hz), exhale reversed,
+  holds fade to silence; a SIGH top-up glides E4->G4 (330->392 Hz) and
+  patterns with a top-up exhale from G4 down to A3; end chime E5->A5;
+  volume follows the setting (constants BREATH_HZ_* in breath.h).
 
 ## 5. Technical Architecture
 
@@ -146,13 +176,30 @@ main/
                       ssn/min/cyc/ms and m0..m6/lm/lp (v1.4 per-pattern
                       minutes + last-session record); failures degrade
                       to defaults, log only
+  breath_idle.h      - v1.5 [PURE] idle policy: DIM at 10 s, SLEEP at
+                      10 idle minutes, SLEEP 2 minutes after a screen-off
+                      session; never SLEEP while a session runs
+  breath_keys.h      - v1.5 [PURE] key-chain recovery for UP/DOWN (ported
+                      from feature/tuner's tuner_keys.h, same logic): the
+                      ADC key lock shared by the three keys merges two
+                      presses less than about 0.12 s apart, and the button
+                      library chains a re-press within 180 ms into a
+                      multi-click that reports no CLICK; the module replays
+                      each press on the driver's report times
   breath_font_20.c   - v1.4 generated 20 px WenKai subset (glyph-audited
   breath_strings.h     by tools/breathe/gen_assets.mjs; STR_* macros)
   breath_ui.c/.h     - LVGL: HOME / SETUP / VOLUME / EDIT / SESSION /
-                      SUMMARY / STATS screens + idle dim + battery refresh
+                      SUMMARY / STATS screens + idle dim (breath_idle) +
+                      battery refresh; v1.5 UP/DOWN clicks replayed through
+                      breath_keys
   main.c             - BSP init -> event queues -> input/audio dispatch
-                      (key_guard wiring mandatory; pattern per feature/tuner)
-tests/test_breath_engine.c, tests/test_breath_tone.c
+                      (key_guard wiring mandatory; pattern per
+                      feature/tuner); v1.5: the input task checks
+                      breath_ui_sleep_due() after unlocking and
+                      enter_deep_sleep() sleeps in a fixed order
+tests/test_breath_engine.c, tests/test_breath_tone.c,
+tests/test_breath_idle.c, tests/test_breath_keys.c,
+tests/test_breath_sleep_contract.py, tests/test_breath_keys_pins.py
 ```
 
 [PURE] modules: zero IDF/LVGL deps; compile with cc -std=c11 -Wall -Wextra
@@ -168,16 +215,45 @@ drift).
 | --- | --- | --- |
 | Glide range 220-330 Hz | a fourth up/down (A3->E4) | clearly directional, calm, small-speaker friendly |
 | Volume default 70 | balanced | calmer than 80, still audible on the tiny speaker; user-adjustable |
-| No pause in v1 | OK long ends the session | a pause complicates the timeline; guided breathing rarely pauses |
-| No session length presets | breathe as long as liked | wellness-friendly; fewer screens |
+| No pause (kept in v1.5) | OK long ends the session | a pause complicates the timeline; guided breathing rarely pauses |
 | No streaks | no RTC | honest lifetime counters only |
+| Sleep after 10 idle minutes, 2 minutes after a screen-off session | a running session never sleeps | a bedtime device must not stay lit and awake all night; a session must not be cut off |
+| A key only peeks at 100%, then the screen returns to its own level | session and summary use the glow level, everything else 30% | a night or screen-off session must not settle at 30% after a key |
+| A screen-off session ends dark | the end chime is the cue; a key lights the summary; an empty session ended at 0 ms shows a lit summary | someone falling asleep must not be woken by the summary page; a black screen after nothing was heard looks like a dead battery |
+| HOME selects the last rhythm | the last completed session | a daily practitioner presses OK and starts |
+| Key-chain recovery on UP/DOWN | the tuner's module, replay on release and on the 100 ms poll | the shared key lock merges rapid presses; the shared BSP stays untouched |
+| No hold-to-scroll | scope kept small | a single held key does nothing, as in v1.4 |
 | YOURS bounds 1-10 / 0-10 s | edit-time wrap + engine validation | in-bounds values are always legal cycles (in/out non-zero); out-of-range NVS falls back to defaults |
 | Session-start pattern snapshot | runtime slot editable from SETTINGS | the snapshot makes the two invisible to each other, no locking |
 | NVS only outside playback | guide 8.1 | no crackle risk from flash stalls |
 | Risk: tone audibility at volume 70 on the tiny speaker | device check v1.1 | direction clarity confirmed on device 2026-10-16 |
+| Risk: task ownership at deep-sleep entry (the tuner hit a use-after-free on this board) | refuse while a session runs + the entry-order pins + device items 1 and 4 | the audio worker blocks on its job queue between sessions |
+| Risk: a dark screen after a screen-off session looks like a dead battery | the end chime + the usage text | acceptable |
 
 ## 7. Delivery Report Format
 
 Build / Host tests / Device tests / Unverified reported separately. Device
 checklist: pattern timing feel, glide audibility and direction clarity,
 volume range, dim behavior, stats persistence across reboot.
+
+## 8. Device Verification Record
+
+v1.0 and v1.1 passed on the device on 2026-10-16/17 (see the messages of
+commits 6a8aef0 and f358871). The v1.2-v1.4 features have no device record
+in this repository; they are re-checked as the regression item of v1.5.
+
+| # | Item | Criterion | Result |
+| --- | --- | --- | --- |
+| 1 | HOME left idle for 10 minutes | serial shows `BREATHE sleep (idle)` and the button handover lines, no panic, USB drops | pending |
+| 2 | Key wake | `key wake:` followed by `BREATHE ready` within about 1-1.5 s, HOME at 100%, the wake key triggered nothing | pending |
+| 3 | Last rhythm remembered | after wake / reboot HOME highlights the last completed rhythm; the first row before any session | pending |
+| 4 | No sleep during a session | 12+ minutes of practice are not interrupted; the summary follows | pending |
+| 5 | Screen-off ending | the screen stays off after the session and the end chime plays; about 2 idle minutes later the device sleeps; UP/DOWN light the summary and it goes dark again after 10 s; after that key the 10-minute limit applies whether the device stays on the summary or OK returns HOME; a session stopped within 10 s of starting ends dark too | pending |
+| 6 | Night-glow ending | the summary rests at 12%; any key 100%, back to 12% after 10 s | pending |
+| 7 | Bright ending | summary 100%, 30% after 10 s (as v1.4) | pending |
+| 8 | Summary pace line | shown for sessions of 1 minute or more, no overlap with the lines above and below | pending |
+| 9 | Rapid presses | taps at least about 0.12 s apart count one by one (HOME, SETUP, EDIT, VOLUME); a tap followed at once by a 0.2 s press is two steps too; a tap followed at once by a press held for half a second or more is one step (the held press counts as a long-press); a single held key does nothing; single presses and OK long-press unchanged | pending |
+| 10 | Regression | seven rhythms, timed ending, milestones, overview and settings persistence as v1.4 | pending |
+| 11 | Cold boot, no session, left idle | the sleep path with the audio never opened: asleep after 10 minutes, no panic | pending |
+| 12 | Key held at the deadline | hold any key first and keep it held through the 10 minutes (every press and long-press restarts the count): no sleep, one refusal line every 10 s (with the millivolt reading); after release the screen lights and the 10-minute count starts over | pending |
+| 13 | Empty session when audio cannot start | the summary stays lit instead of going black; only testable on a device whose audio init fails, otherwise record as not applicable | pending |

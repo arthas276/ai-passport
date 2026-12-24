@@ -109,7 +109,14 @@ run_static_checks() {
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_hint_budget.py
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_breath_idle.c -o "${test_dir}/test_breath_idle"
     "${test_dir}/test_breath_idle"
+    # UP/DOWN key-chain recovery (v1.5): compile options identical to the
+    # tuner key test; include set identical to test_bsp_button.
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -O2 -UNDEBUG -ffp-contract=off \
+        -Itests/bsp_stubs -Icomponents/bsp/include -Imain \
+        tests/test_breath_keys.c -o "${test_dir}/test_breath_keys"
+    "${test_dir}/test_breath_keys"
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_breath_sleep_contract.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_breath_keys_pins.py
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Icomponents/bsp/src \
         tests/test_bsp_display_rounding.c components/bsp/src/bsp_display_rounding.c \
         -o "${test_dir}/test_bsp_display_rounding"

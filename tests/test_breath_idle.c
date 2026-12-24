@@ -7,6 +7,10 @@
 #include <stdint.h>
 #include "breath_idle.h"
 
+#ifdef NDEBUG
+#error "test_breath_idle.c relies on assert(); compile without NDEBUG (-UNDEBUG)"
+#endif
+
 int main(void)
 {
     breath_idle_t id;
@@ -98,6 +102,27 @@ int main(void)
     breath_idle_dark_rest(&id);
     assert(breath_idle_tick(&id, UINT32_MAX) == BREATH_IDLE_SLEEP);
     assert(id.idle_ms == BREATH_SLEEP_DARK_MS);
+
+    // session() ends dark rest as well: a new session started from the
+    // dark summary begins with the ordinary rules.
+    breath_idle_reset(&id);
+    breath_idle_dark_rest(&id);
+    assert(id.dark_rest);
+    breath_idle_session(&id, true);
+    assert(!id.dark_rest && id.in_session && id.idle_ms == 0u && !id.dimmed);
+
+    // dark_rest() starts its window from zero even when the previous
+    // stretch had saturated (the summary tick may have run past the limit).
+    breath_idle_session(&id, false);
+    assert(breath_idle_tick(&id, UINT32_MAX) == BREATH_IDLE_SLEEP);
+    assert(id.idle_ms == BREATH_SLEEP_IDLE_MS);
+    breath_idle_dark_rest(&id);
+    assert(id.idle_ms == 0u && !id.sleep_due);
+    assert(breath_idle_sleep_limit_ms(&id) == BREATH_SLEEP_DARK_MS);
+    for (uint32_t s = 0; s < 119u; s++) {
+        assert(breath_idle_tick(&id, 1000u) == BREATH_IDLE_NONE);
+    }
+    assert(breath_idle_tick(&id, 1000u) == BREATH_IDLE_SLEEP);
 
     // Zero step is a no-op but still reports a due threshold once.
     breath_idle_reset(&id);

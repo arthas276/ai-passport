@@ -10,6 +10,14 @@
 // Feed-latency rule (hardware guide 8.1): this worker never writes NVS and
 // never changes format mid-session; DMA budget is 90 ms and the integer
 // synth renders a 512-sample chunk in well under a millisecond.
+//
+// Deep-sleep ownership (v1.5): every bsp_audio call in the app lives in
+// this file and runs either once in breath_audio_init() or on the worker
+// inside run_session() (directly or through play_tri_note()/play_gap(),
+// which only run_session calls). Between sessions the worker blocks on the
+// job queue and touches nothing, so main.c may put the codec to sleep once
+// breath_audio_session_active() is false. tests/test_breath_sleep_contract.py
+// pins that no bsp_audio call appears outside those four functions.
 #include "breath_audio.h"
 #include "breath_tone.h"
 #include "bsp_audio.h"
