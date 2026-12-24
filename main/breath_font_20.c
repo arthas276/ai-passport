@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 20 px
  * Bpp: 4
- * Opts: --size 20 --bpp 4 --no-compress --format lvgl --font D:/claude/otp-publish-v13/fonts/LXGWWenKai-Regular.ttf --symbols STR_MODEFLW,相干呼吸CA放松IGH生理叹息BX箱式P睡前缓K晨间唤醒YU我的节奏设置时长夜屏V音量总览不限常亮N光熄气2后秒准备补按 结束轮练完了累计共里程碑分钟次选择返回上下调一步保存取消主页还没过013456789.%/· --lv-font-name breath_font_20 --lv-include lvgl.h -o D:\claude\breathe-fix\main\breath_font_20.c
+ * Opts: --size 20 --bpp 4 --no-compress --format lvgl --font D:/claude/otp-publish-v13/fonts/LXGWWenKai-Regular.ttf --symbols STR_MODEFLW,相干呼吸CA放松IGH生理叹息BX箱式P睡前缓K晨间唤醒YU我的节奏设置时长夜屏V音量总览不限常亮N光熄气2后秒准备补按 结束轮练完了累计共里程碑分钟次/选择返回上下调一步保存取消主页还没过013456789.%· --lv-font-name breath_font_20 --lv-include lvgl.h -o D:\claude\breathe-app\main\breath_font_20.c
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

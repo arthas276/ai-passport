@@ -29,5 +29,10 @@ void breath_audio_session_start(uint8_t pattern_idx, uint8_t dur_min);
 // Stop the running session: silence, end chime, then one EV_DONE.
 void breath_audio_session_stop(void);
 
+// True while a session is playing (set at run_session entry, cleared right
+// after each EV_DONE is posted). main.c refuses deep sleep while set so the
+// end chime can never be cut off by releasing the codec.
+bool breath_audio_session_active(void);
+
 // Volume 0..100, applied at the next session start (never mid-playback).
 void breath_audio_set_volume(uint8_t percent);

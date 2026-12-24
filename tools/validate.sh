@@ -107,6 +107,9 @@ run_static_checks() {
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_breath_tone.c main/breath_tone.c -lm         -o "${test_dir}/test_breath_tone"
     "${test_dir}/test_breath_tone"
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_hint_budget.py
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain         tests/test_breath_idle.c -o "${test_dir}/test_breath_idle"
+    "${test_dir}/test_breath_idle"
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_breath_sleep_contract.py
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Icomponents/bsp/src \
         tests/test_bsp_display_rounding.c components/bsp/src/bsp_display_rounding.c \
         -o "${test_dir}/test_bsp_display_rounding"

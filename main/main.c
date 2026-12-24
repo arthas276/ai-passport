@@ -2,6 +2,7 @@
 #include "bsp_i2c.h"
 #include "bsp_display.h"
 #include "bsp_button.h"
+#include "bsp_audio.h"
 #include "bsp_battery.h"
 #include "bsp_pins.h"
 #include "breath_ui.h"
@@ -33,13 +34,114 @@ typedef struct {
 static QueueHandle_t s_app_q;
 static QueueHandle_t s_audio_q;
 static volatile bool s_input_ready;
+static esp_timer_handle_t s_sec_timer;   // 1 Hz tick; stopped at sleep entry
 
 // Deep-sleep key-wake guard (see key_guard.h; contract-tested upstream).
-// BREATHE never enters deep sleep in v1, but the wiring is mandatory so a
-// held wake key can never leak a phantom long-press into the app if a
-// future version adds sleep.
+// Since v1.5 BREATHE does enter deep sleep: after 10 idle minutes, or 2
+// minutes after a screen-off session (enter_deep_sleep below). Waking is a
+// reset with the wake key still held, and the guard swallows its actions
+// until release so no phantom long-press reaches the app.
 #define KEY_GUARD_MAX_US (10LL * 1000 * 1000)
 static key_guard_t s_key_guard;
+
+// Refusal warnings are rate-limited: a refused sleep is re-reported by the
+// next 1 Hz tick, so an unguarded warning would spam one line per second.
+static void log_sleep_refusal(const char *why) {
+    static int64_t last_refuse_us;
+    int64_t now = esp_timer_get_time();
+    if (last_refuse_us == 0 || now - last_refuse_us >= 10LL * 1000 * 1000) {
+        ESP_LOGW(TAG, "%s; refusing deep sleep", why);
+        last_refuse_us = now;
+    }
+}
+
+// Log a non-fatal deep-sleep step failure and keep going (same shape as the
+// tuner's enter_deep_sleep, proven on hardware).
+static void log_sleep_step(const char *what, esp_err_t err) {
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "deep sleep continues; %s failed: %s", what,
+                 esp_err_to_name(err));
+    }
+}
+
+// Deep-sleep entry in the fixed v1.5 order. Runs on the input task with the
+// LVGL lock already released (breath_ui_sleep_due just returned true); it
+// takes the lock itself before turning the panel off.
+static void enter_deep_sleep(void) {
+    // A held key would assert the low-level wake condition the instant we
+    // fall asleep, so refuse while the button is still down.
+    int mv = bsp_button_read_mv();
+    if (mv >= 0 && mv < BSP_BTN_MV_RELEASED_MIN) {
+        log_sleep_refusal("key held");
+        return;
+    }
+
+    // Policy: a running session must never be cut off mid-chime; this is a
+    // belt-and-braces check (the UI never reaches the sleep limit during a
+    // session), kept cheap on the input task.
+    if (breath_audio_session_active()) {
+        log_sleep_refusal("audio session active");
+        return;
+    }
+
+    ESP_LOGI(TAG, "BREATHE sleep (idle)");
+    // Not running is fine (first tick after boot); only a stale error
+    // matters. A missing handle means the tick never started, so there is
+    // nothing to stop (esp_timer_stop asserts on NULL).
+    if (s_sec_timer) {
+        (void)esp_timer_stop(s_sec_timer);
+    }
+
+    // Hand the button back to a plain digital input + pull-up. Terminal:
+    // once the handover starts, failure can only be recovered by restart.
+    int level = 0;
+    esp_err_t err = bsp_button_prepare_deep_sleep(&level);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "button handover failed; restarting: %s",
+                 esp_err_to_name(err));
+        esp_restart();
+    }
+    if (level != 1) {
+        // The voltage check passed, so this is the short handover race; the
+        // wake condition may hold at once and the device wakes right back.
+        ESP_LOGW(TAG, "key held at handover; deep sleep may return at once");
+    }
+
+    // Any key pulls the shared GPIO low, so arm low-level wake; the first
+    // argument is a bitmask, not a pin number. The button is already handed
+    // back, so the wake source is the only way out of this run: a failure
+    // restarts, like the handover step above.
+    err = esp_deep_sleep_enable_gpio_wakeup(1ULL << BSP_BTN_GPIO,
+                                            ESP_GPIO_WAKEUP_GPIO_LOW);
+    log_sleep_step("gpio wakeup arm", err);
+    if (err != ESP_OK) {
+        esp_restart();
+    }
+
+    // CW2017 and the codec share I2C: suspend the fuel gauge first, then
+    // audio, then release the I2S pins and finally the shared I2C pins.
+    // The audio worker idles blocked on its job queue between sessions and
+    // no session is active here (checked above), so no audio data is in
+    // flight while the codec goes down.
+    log_sleep_step("battery suspend", bsp_battery_sleep());
+    log_sleep_step("audio suspend", bsp_audio_sleep());
+    // Even if codec register writes failed, clocks and pins must still go.
+    log_sleep_step("I2S pin release", bsp_audio_prepare_deep_sleep());
+    log_sleep_step("shared I2C pin release", bsp_i2c_prepare_deep_sleep());
+
+    // Keep LVGL from drawing after the panel is off.
+    if (!bsp_lvgl_lock(1000)) {
+        ESP_LOGE(TAG, "could not stop LVGL before deep sleep; restarting");
+        esp_restart();
+    }
+    log_sleep_step("panel suspend", bsp_display_prepare_deep_sleep());
+
+    // Wake-up is a reset; the key guard in app_main swallows the wake key.
+    esp_deep_sleep_start();
+    // After the prepare calls the buses are unusable for this run.
+    ESP_LOGE(TAG, "esp_deep_sleep_start returned unexpectedly; restarting");
+    esp_restart();
+}
 
 static void input_task(void *arg) {
     (void)arg;
@@ -54,6 +156,9 @@ static void input_task(void *arg) {
         default: break;
         }
         bsp_lvgl_unlock();
+        // Idle policy (breath_idle.h): sleep is decided outside the lock so
+        // enter_deep_sleep can take it again on its own terms.
+        if (breath_ui_sleep_due()) enter_deep_sleep();
     }
 }
 
@@ -171,9 +276,8 @@ void app_main(void) {
     esp_timer_create_args_t sec_args = {
         .callback = sec_timer_cb, .name = "breath_sec",
     };
-    esp_timer_handle_t sec_timer;
-    if (esp_timer_create(&sec_args, &sec_timer) == ESP_OK) {
-        esp_timer_start_periodic(sec_timer, 1000000);
+    if (esp_timer_create(&sec_args, &s_sec_timer) == ESP_OK) {
+        esp_timer_start_periodic(s_sec_timer, 1000000);
     }
 
     if (bsp_lvgl_lock(1000)) {

@@ -8,10 +8,12 @@
 // bsp_lvgl_lock; the only timer is main.c's 1 Hz tick, which arrives as an
 // app event so no LVGL access happens from timer callbacks.
 #include "breath_ui.h"
+#include "breath_idle.h"
 #include "breath_store.h"
 #include "breath_strings.h"   // v1.4 generated Chinese UI strings
 #include "bsp_battery.h"
 #include "bsp_display.h"
+#include "esp_log.h"
 #include "lvgl.h"
 #include <stdio.h>
 
@@ -74,8 +76,9 @@ static uint8_t s_dur;               // active session duration (minutes)
 static uint8_t s_edit_sel;          // EDIT selection 0..EDIT_ROWS-1 (v1.3)
 static uint8_t s_edit[EDIT_ROWS];   // EDIT live seconds (v1.3)
 static bool s_stopping;             // STOP sent, waiting for EV_DONE
-static bool s_dimmed;
-static uint32_t s_idle_ms;
+static breath_idle_t s_idle;        // idle policy (breath_idle.h, v1.5)
+static uint8_t s_dim_pct;           // backlight percent DIM falls to; 100 = never dim
+static bool s_backlight_low;        // backlight is below 100% by idle rules
 static uint32_t s_sum_cycles, s_sum_ms;
 static bool s_milestone_hit;        // SUMMARY: a milestone was crossed
 static uint32_t s_milestone_min;    // the threshold that was reached
@@ -88,6 +91,18 @@ static lv_obj_t *s_edit_pill;
 static lv_obj_t *s_vol_val, *s_vol_ind, *s_vol_pill, *s_sum_pill;
 static lv_obj_t *s_stats_last, *s_stats_pill;          // v1.4 STATS screen
 static lv_obj_t *s_phase, *s_orb, *s_ring, *s_count, *s_cyc, *s_clock;
+
+// DIM level of the current screen (v1.5): the configured glow level in a
+// session and on the summary that follows it (night 12%, screen-off 0%),
+// 30% everywhere else; 100 = never dim. A key only peeks at full
+// brightness, so wake() must come back to this level, not to a plain 30%.
+static uint8_t dim_target(void) {
+    if (s_scr_id == SCR_SESSION || s_scr_id == SCR_SUMMARY) {
+        if (s_save.glow != 0u) return GLOW_PCT[s_save.glow];
+        return s_scr_id == SCR_SESSION ? 100u : 30u;
+    }
+    return 30u;
+}
 
 static void refresh_battery(void) {
     if (!s_batt) return;
@@ -108,7 +123,8 @@ static lv_obj_t *screen_create(void) {
     lv_obj_remove_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
     lv_screen_load(s_scr);
     s_batt = NULL;
-    s_idle_ms = 0;
+    breath_idle_reset(&s_idle);
+    s_dim_pct = 30;
     return s_scr;
 }
 
@@ -475,7 +491,9 @@ static void enter_session(void) {
     s_stopping = false;
     lv_obj_t *scr = screen_create();
     bsp_display_backlight(100);   // settle in bright; GLOW dims after idle
-    s_dimmed = false;
+    s_backlight_low = false;
+    breath_idle_session(&s_idle, true);
+    s_dim_pct = dim_target();
 
     lv_obj_t *hint = lv_label_create(scr);
     lv_obj_set_style_text_font(hint, &breath_font_20, 0);
@@ -542,8 +560,7 @@ static void enter_session(void) {
 static void enter_summary(void) {
     s_scr_id = SCR_SUMMARY;
     lv_obj_t *scr = screen_create();
-    bsp_display_backlight(100);   // DARK sessions end on a readable page
-    s_dimmed = false;
+    // v1.5: the caller owns the backlight after this returns (glow rules).
     header(scr, STR_SUM_TITLE, true);
 
     lv_obj_t *big = lv_label_create(scr);
@@ -567,13 +584,14 @@ static void enter_summary(void) {
                           (unsigned long)(s_sum_ms / 1000u % 60u));
 
     // Breathing pace this session (v1.2): cycles per guided minute, the
-    // number FLOW players try to hold near 5.5.
+    // number FLOW players try to hold near 5.5. v1.5: Chinese line in the
+    // 20 px subset at y 166 (line height 21, ends above the total at 190).
     if (s_sum_ms >= 60000u) {
         lv_obj_t *pace = lv_label_create(scr);
-        lv_obj_set_style_text_font(pace, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(pace, &breath_font_20, 0);
         lv_obj_set_style_text_color(pace, lv_color_hex(C_DIM), 0);
-        lv_obj_align(pace, LV_ALIGN_TOP_MID, 0, 168);
-        lv_label_set_text_fmt(pace, "PACE %lu.%lu / MIN",
+        lv_obj_align(pace, LV_ALIGN_TOP_MID, 0, 166);
+        lv_label_set_text_fmt(pace, STR_SUM_PACE " %lu.%lu " STR_UNIT_PER_MIN,
                               (unsigned long)(s_sum_cycles * 60u /
                                               (s_sum_ms / 1000u)),
                               (unsigned long)(s_sum_cycles * 600u /
@@ -655,12 +673,25 @@ static void enter_stats(void) {
 // ---------------------------------------------------------------------------
 // Event handlers (single input task, under bsp_lvgl_lock)
 // ---------------------------------------------------------------------------
-static void wake(void) {
-    s_idle_ms = 0;
-    if (s_dimmed) {
-        bsp_display_backlight(100);
-        s_dimmed = false;
+// DIM target for the current stretch (v1.5): 30% off-session, the
+// configured glow level in a night/dark session, 100 = never dim.
+static void apply_dim(void) {
+    if (s_dim_pct < 100u) {
+        bsp_display_backlight(s_dim_pct);
+        s_backlight_low = true;
     }
+}
+
+// Every key event: restart the idle stretch and peek at full brightness if
+// the idle rules had lowered it. The DIM level goes back to the current
+// screen's own level, so a night or screen-off session settles to its glow
+// again after the peek (v1.4 rule) instead of to the generic 30%.
+static void wake(void) {
+    bool low = s_backlight_low;
+    breath_idle_reset(&s_idle);
+    s_dim_pct = dim_target();
+    if (low) bsp_display_backlight(100);
+    s_backlight_low = false;
 }
 
 void breath_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t ev) {
@@ -810,21 +841,35 @@ void breath_ui_handle_audio(const breath_audio_event_t *ev) {
     }
     breath_store_save(&s_save);
     enter_summary();
+    // v1.5: end-of-session backlight follows the glow setting. Order is
+    // fixed: enter_summary resets the idle stretch, then it is restarted
+    // (or handed to dark rest) here.
+    breath_idle_session(&s_idle, false);
+    if (s_save.glow == 2u) {            // screen-off: stay dark, short sleep
+        bsp_display_backlight(0);
+        s_backlight_low = true;
+        breath_idle_dark_rest(&s_idle);
+    } else if (s_save.glow == 1u) {     // night glow: rest at 12%, not glaring
+        bsp_display_backlight(GLOW_PCT[1]);
+        s_backlight_low = true;
+    } else {                            // bright: same as v1.4
+        bsp_display_backlight(100);
+        s_backlight_low = false;
+    }
+    s_dim_pct = dim_target();           // after a peek the level returns
 }
 
 void breath_ui_on_second(void) {
     refresh_battery();
-    s_idle_ms += 1000;
-    if (s_idle_ms < 10000u || s_dimmed) return;
-    if (s_scr_id == SCR_SESSION && s_save.glow != 0u) {
-        // Night/dark sessions: settle to the configured glow level; any
-        // key peeks back at full brightness for another idle window.
-        bsp_display_backlight(GLOW_PCT[s_save.glow]);
-        s_dimmed = true;
-    } else if (s_scr_id != SCR_SESSION) {
-        bsp_display_backlight(30);
-        s_dimmed = true;
-    }
+    // v1.5: idle policy lives in breath_idle.h; DIM fires once per stretch
+    // and SLEEP is left pending for main.c (breath_ui_sleep_due).
+    if (breath_idle_tick(&s_idle, 1000u) == BREATH_IDLE_DIM) apply_dim();
+}
+
+bool breath_ui_sleep_due(void) {
+    if (!s_idle.sleep_due) return false;
+    s_idle.sleep_due = false;
+    return true;
 }
 
 void breath_ui_init(void) {
@@ -832,7 +877,12 @@ void breath_ui_init(void) {
     breath_engine_init();      // runtime table defaults before any use
     apply_custom();            // store -> YOURS slot + live sub
     breath_audio_set_volume(s_save.vol);
+    // v1.5: boot with the rhythm of the last completed session selected
+    // (first row until a first session has ever finished).
+    s_sel = (s_save.sessions != 0u && s_save.last_mode < BREATH_PATTERN_COUNT)
+                ? s_save.last_mode : 0u;
+    ESP_LOGI("breath_ui", "home: rhythm %u selected", s_sel);
     enter_home();
     bsp_display_backlight(100);
-    s_dimmed = false;
+    s_backlight_low = false;
 }

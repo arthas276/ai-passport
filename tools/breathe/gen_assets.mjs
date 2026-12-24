@@ -62,6 +62,7 @@ const STRINGS = [
   ["STR_SUM_MILESTONE", "里程碑"],
   ["STR_UNIT_MIN", "分钟"],
   ["STR_UNIT_TIMES", "次"],
+  ["STR_UNIT_PER_MIN", "次/分"],
   // hint pills
   ["STR_HINT_SET", "OK 选择 长按OK 返回"],
   ["STR_HINT_EDIT", "上下 调秒 OK 下一步"],

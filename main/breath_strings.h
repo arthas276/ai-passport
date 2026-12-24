@@ -35,6 +35,7 @@
 #define STR_SUM_MILESTONE "里程碑"
 #define STR_UNIT_MIN "分钟"
 #define STR_UNIT_TIMES "次"
+#define STR_UNIT_PER_MIN "次/分"
 #define STR_HINT_SET "OK 选择 长按OK 返回"
 #define STR_HINT_EDIT "上下 调秒 OK 下一步"
 #define STR_HINT_SAVE "OK 保存 长按 取消"

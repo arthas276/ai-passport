@@ -33,6 +33,7 @@ static QueueHandle_t s_job_q;
 static QueueHandle_t s_event_q;
 static TaskHandle_t s_task;
 static volatile uint8_t s_volume = 70;
+static volatile bool s_active;   // a session is playing (deep-sleep refusal)
 
 // Rising two-note end chime (E5 -> A5), integer triangle wave - the same
 // cue shape feature/tuner used, which is clearly audible on this speaker.
@@ -78,6 +79,7 @@ static void post_event(breath_audio_ev_kind_t kind, const breath_state_t *st) {
 }
 
 static void run_session(uint8_t pattern_idx, uint8_t dur_min) {
+    s_active = true;   // first thing: deep sleep is refused while a session runs
     // Snapshot the pattern struct: the runtime slot is only edited from
     // SETTINGS, which cannot be open during a session, but a local copy
     // keeps that guarantee inside this function instead of cross-module.
@@ -96,6 +98,7 @@ static void run_session(uint8_t pattern_idx, uint8_t dur_min) {
     if (bsp_audio_set_format(BREATH_TONE_SR, 16, 1) != ESP_OK) {
         ESP_LOGE(TAG, "set_format failed; session aborted");
         post_event(BREATH_AUDIO_EV_DONE, &st);
+        s_active = false;
         return;
     }
     bsp_audio_set_volume(s_volume);
@@ -196,6 +199,7 @@ static void run_session(uint8_t pattern_idx, uint8_t dur_min) {
     play_tri_note(880.0f, 130, 18);
     breath_engine_at(p, written / (BREATH_TONE_SR / 1000u), &st);
     post_event(BREATH_AUDIO_EV_DONE, &st);
+    s_active = false;
 }
 
 static void audio_task(void *arg) {
@@ -242,4 +246,8 @@ void breath_audio_session_stop(void) {
 
 void breath_audio_set_volume(uint8_t percent) {
     s_volume = percent > 100 ? 100 : percent;
+}
+
+bool breath_audio_session_active(void) {
+    return s_active;
 }
