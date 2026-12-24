@@ -264,6 +264,198 @@ class HandlerWiringTest(unittest.TestCase):
             "OK must end with the CLICK-only gate and its dispatch")
 
 
+class ClickDispatchTest(unittest.TestCase):
+    """A click that switches screens must leave its case at once: every
+    enter_* helper goes through screen_create(), which deletes the current
+    screen, so all widget pointers of the old screen dangle once it returns
+    and no refresh of that screen may follow."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.body = flat(strip_comments(function_body(read("main/breath_ui.c"),
+                                                     "handle_click")))
+
+    @staticmethod
+    def leaves_case(body: str, site_end: int) -> bool:
+        """From just after the switch to the break that leaves the case the
+        taken path may only close blocks. An `else` behind a closing brace
+        was not taken, so its whole branch is skipped."""
+        i = site_end
+        while True:
+            i += len(body[i:]) - len(body[i:].lstrip())
+            if body.startswith("break;", i):
+                return True
+            if not body.startswith("}", i):
+                return False
+            i += 1
+            while True:
+                i += len(body[i:]) - len(body[i:].lstrip())
+                match = re.match(r"else\b", body[i:])
+                if not match:
+                    break
+                i += match.end()
+                i += len(body[i:]) - len(body[i:].lstrip())
+                match = re.match(r"if\s*\(", body[i:])   # else if (...): its condition
+                if match:
+                    i += match.end()
+                    depth = 1
+                    while depth:
+                        depth += {"(": 1, ")": -1}.get(body[i], 0)
+                        i += 1
+                i += len(body[i:]) - len(body[i:].lstrip())
+                if body.startswith("{", i):          # its block or statement
+                    depth = 1
+                    i += 1
+                    while depth:
+                        depth += {"{": 1, "}": -1}.get(body[i], 0)
+                        i += 1
+                else:                                # ...or its statement
+                    i = body.index(";", i) + 1
+
+    @classmethod
+    def loop_encloses(cls, site_start: int) -> bool:
+        """True when a for/while/do/switch block is open at the site: its
+        break would leave that construct, not the case."""
+        stack = []
+        label = max(m.start() for m in re.finditer(r"case\s+SCR\w+\s*:",
+                                                   cls.body[:site_start]))
+        for i, ch in enumerate(cls.body[label:site_start], label):
+            if ch == "{":
+                head = re.split(r"[{}]", cls.body[:i])[-1]
+                stack.append(re.search(r"\b(?:for|while|switch)\s*\(|\bdo\b",
+                                       head) is not None)
+            elif ch == "}":
+                if stack:
+                    stack.pop()
+        return any(stack)
+
+    def test_every_screen_switch_ends_the_case(self) -> None:
+        # v1.3 and v1.4 (and v1.5 until its first device round) fell through
+        # after enter_volume() into refresh_settings() - a use-after-free
+        # that rebooted the device on entering the volume screen (seen
+        # 2026-12-24). From the switch to the break that leaves the case,
+        # the taken path may only close blocks, and no loop or switch may
+        # enclose the call (its break would not leave the case).
+        sites = list(re.finditer(r"enter_\w+\(\s*\);", self.body))
+        self.assertGreaterEqual(len(sites), 9)
+        for site in sites:
+            self.assertTrue(
+                self.leaves_case(self.body, site.end()),
+                f"{site.group(0)} must be followed by nothing but closing "
+                "braces up to the break that leaves the case")
+            self.assertFalse(
+                self.loop_encloses(site.start()),
+                f"{site.group(0)} must not sit inside a loop or switch: its "
+                "break would not leave the case")
+
+    def test_settings_changes_are_saved_before_leaving(self) -> None:
+        # every write to s_save sits in the branch that reaches its NVS
+        # save before the screen owning the edit is left
+        self.assertIn(
+            "if (s_set_sel == 0) { s_save.dur_min = dur_next(s_save.dur_min); } "
+            "else if (s_set_sel == 1) { "
+            "s_save.glow = (uint8_t)((s_save.glow + 1u) % GLOW_LEVELS); } "
+            "else if (s_set_sel == 2) { enter_volume(); break; } "
+            "else if (s_set_sel == 3) { enter_edit(); break; } "
+            "else { enter_stats(); break; } "
+            "breath_store_save(&s_save); refresh_settings(); } break;", self.body)
+        self.assertIn(
+            "s_save.c_in = s_edit[0]; s_save.c_hold = s_edit[1]; "
+            "s_save.c_out = s_edit[2]; s_save.c_hold2 = s_edit[3]; "
+            "breath_store_save(&s_save); apply_custom(); enter_settings(); "
+            "} } break;", self.body)
+        self.assertIn("s_save.vol = s_vol; breath_audio_set_volume(s_vol); "
+                      "breath_store_save(&s_save); enter_settings(); } break;",
+                      self.body)
+
+
+class ScreenSwitchElsewhereTest(unittest.TestCase):
+    """The other two places that switch screens: the long-press branch and
+    the enter_* helpers themselves."""
+
+    def test_long_ok_returns_right_after_the_switch(self) -> None:
+        # no case to leave here: every enter_*() is the last statement of
+        # its arm and the block returns at once
+        body = flat(strip_comments(function_body(read("main/breath_ui.c"),
+                                                 "breath_ui_handle_key")))
+        self.assertIn(
+            "if (ev == BSP_BTN_LONG && btn == BSP_BTN_OK) { "
+            "if (s_scr_id == SCR_VOLUME) enter_settings(); "
+            "else if (s_scr_id == SCR_SETTINGS) enter_home(); "
+            "else if (s_scr_id == SCR_EDIT) enter_settings(); "
+            "else if (s_scr_id == SCR_STATS) enter_settings(); return; }",
+            body)
+
+    def test_session_widgets_are_updated_on_ticks_only(self) -> None:
+        # update_session() writes the session screen's widgets: it belongs
+        # to the TICK branch (the session screen is current) and nowhere
+        # else in the audio handler - not after enter_summary()
+        body = flat(strip_comments(function_body(read("main/breath_ui.c"),
+                                                 "breath_ui_handle_audio")))
+        self.assertEqual(body.count("update_session("), 1)
+        self.assertIn("if (ev->kind == BREATH_AUDIO_EV_TICK) { "
+                      "update_session(&ev->st); return; }", body)
+
+    def test_enter_functions_refresh_only_their_own_screen(self) -> None:
+        # an enter_X() ending in refresh_Y() of another screen - the
+        # copy-paste kind of typo - would touch deleted widgets on entry
+        ui = strip_comments(read("main/breath_ui.c"))
+        for name in ("home", "settings", "edit", "volume", "session", "summary",
+                     "stats"):
+            body = function_body(ui, f"enter_{name}")
+            for called in re.findall(r"refresh_(?!battery\b)(\w+)\(", body):
+                self.assertEqual(called, name,
+                                 f"enter_{name}() calls refresh_{called}()")
+
+
+class WidgetOwnershipTest(unittest.TestCase):
+    """Every screen's widget pointers belong to the functions that build and
+    refresh that screen alone: enter_* deletes the previous screen, so one
+    of its pointers read anywhere else is a use-after-free."""
+
+    OWNERS = {
+        "HOME": ({"s_cards", "s_subs", "s_stats"}, {"enter_home", "refresh_home"}),
+        "SETTINGS": ({"s_set_cards", "s_set_subs", "s_set_pill"},
+                     {"enter_settings", "refresh_settings"}),
+        "EDIT": ({"s_edit_cards", "s_edit_subs", "s_edit_pill"},
+                 {"enter_edit", "refresh_edit"}),
+        "VOLUME": ({"s_vol_val", "s_vol_ind", "s_vol_pill"},
+                   {"enter_volume", "refresh_volume"}),
+        "SUMMARY": ({"s_sum_pill"}, {"enter_summary"}),
+        "STATS": ({"s_stats_last", "s_stats_pill"}, {"enter_stats"}),
+        "SESSION": ({"s_phase", "s_orb", "s_ring", "s_count", "s_cyc", "s_clock"},
+                    {"enter_session", "update_session"}),
+    }
+    DEFINITION = re.compile(r"^(?:static\s+)?[\w \*]+\b(\w+)\s*\([^;]*?\)\s*\{", re.M)
+
+    def test_widget_pointers_are_touched_only_by_their_own_screen(self) -> None:
+        ui = strip_comments(read("main/breath_ui.c"))
+        functions = {match.group(1): function_body(ui, match.group(1))
+                     for match in self.DEFINITION.finditer(ui)}
+        mapped = {pointer for pointers, _ in self.OWNERS.values()
+                  for pointer in pointers}
+        used = set()
+        for screen, (pointers, owners) in self.OWNERS.items():
+            for pointer in pointers:
+                users = {name for name, body in functions.items()
+                         if re.search(rf"\b{pointer}\b", body)}
+                if users:
+                    used.add(pointer)
+                self.assertLessEqual(
+                    users, owners,
+                    f"{pointer} ({screen}) is used outside {sorted(owners)}: "
+                    f"{sorted(users - owners)}")
+        # a pointer that is declared but missing from the map, or mapped but
+        # no longer used, would hollow the map out
+        declared = set()
+        for line in ui.splitlines():
+            if line.startswith("static lv_obj_t "):
+                declared |= set(re.findall(r"\*\s*(s_\w+)", line))
+        self.assertEqual(declared - {"s_scr", "s_batt"}, mapped,
+                         "a widget pointer was added or renamed: update OWNERS")
+        self.assertEqual(used, mapped, "mapped pointers no longer used")
+
+
 class StaticAssertTest(unittest.TestCase):
     def test_bsp_order_assert_stays(self) -> None:
         # breath_ui_poll dispatches with (bsp_btn_t)i into s_keys[2]: the

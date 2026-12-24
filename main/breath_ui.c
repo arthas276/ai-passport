@@ -745,7 +745,12 @@ static void handle_click(bsp_btn_t btn) {
             } else if (s_set_sel == 1) {
                 s_save.glow = (uint8_t)((s_save.glow + 1u) % GLOW_LEVELS);
             } else if (s_set_sel == 2) {
+                // enter_volume() has already deleted the SETUP screen, so
+                // nothing below may touch its widgets again: v1.3 and v1.4
+                // fell through to refresh_settings() here and rebooted
+                // (use-after-free).
                 enter_volume();
+                break;
             } else if (s_set_sel == 3) {
                 enter_edit();   // v1.3: YOURS pace editor
                 break;

@@ -2,7 +2,7 @@
 
 # BREATHE - Pocket Breathing Coach
 
-> Status: v1.4 released (community revision 6511, 2026-11-22); v1.5 in development
+> Status: v1.4 released (community revision 6511, 2026-11-22); v1.5 verified on the device, not yet published
 > Hardware: FoloToy AI Passport (ESP32-C3, 240x320 ST7789P3, 3 ADC buttons, ES8311)
 > Target branch: feature/breathe (from upstream main; v1.5 merges upstream
 > main at b2c65ce, PR #160)
@@ -17,7 +17,11 @@
 > level after 10 s. HOME selects the last completed rhythm at boot and
 > after wake. The summary pace line is in Chinese. UP/DOWN get the tuner's
 > key-chain recovery: presses at least about 0.12 s apart count one by one;
-> a single held key still does nothing. Pure modules breath_idle.h and
+> a single held key still does nothing. Fix for the fault when the volume
+> screen is opened from SETUP (since v1.3 the deleted SETUP screen was
+> refreshed after the switch - a use-after-free; the build before the fix
+> rebooted all three times in the first v1.5 device round; see device item
+> 14). Pure modules breath_idle.h and
 > breath_keys.h with host tests; the deep-sleep entry order is pinned by
 > tests/test_breath_sleep_contract.py); v1.4 (2026-11-22: Chinese UI + overview pass - the whole
 > interface in Chinese on a generated 20 px WenKai subset
@@ -228,7 +232,7 @@ drift).
 | NVS only outside playback | guide 8.1 | no crackle risk from flash stalls |
 | Risk: tone audibility at volume 70 on the tiny speaker | device check v1.1 | direction clarity confirmed on device 2026-10-16 |
 | Risk: task ownership at deep-sleep entry (the tuner hit a use-after-free on this board) | refuse while a session runs + the entry-order pins + device items 1 and 4 | the audio worker blocks on its job queue between sessions |
-| Risk: a dark screen after a screen-off session looks like a dead battery | the end chime + the usage text | acceptable |
+| Risk: a dark screen after a screen-off session looks like a dead battery | the end chime + the usage text | v1.5 on the device: at the default volume 70 the operator could not hear the end chime (fine at 100); a stronger chime or a higher default volume is left for the next version |
 
 ## 7. Delivery Report Format
 
@@ -242,18 +246,30 @@ v1.0 and v1.1 passed on the device on 2026-10-16/17 (see the messages of
 commits 6a8aef0 and f358871). The v1.2-v1.4 features have no device record
 in this repository; they are re-checked as the regression item of v1.5.
 
+v1.5 was verified on the device on 2026-12-24/25 (firmware `9bee524`,
+flashed per partition with NVS kept). The first round ran on `fdb037a`, the
+build before the fix, and found the reboot on entering the volume screen
+(item 14); the remaining items were completed on the fixed build in the
+second round. In the results, "serial" is direct evidence from the device
+log and "observed" is what the operator saw.
+
 | # | Item | Criterion | Result |
 | --- | --- | --- | --- |
-| 1 | HOME left idle for 10 minutes | serial shows `BREATHE sleep (idle)` and the button handover lines, no panic, USB drops | pending |
-| 2 | Key wake | `key wake:` followed by `BREATHE ready` within about 1-1.5 s, HOME at 100%, the wake key triggered nothing | pending |
-| 3 | Last rhythm remembered | after wake / reboot HOME highlights the last completed rhythm; the first row before any session | pending |
-| 4 | No sleep during a session | 12+ minutes of practice are not interrupted; the summary follows | pending |
-| 5 | Screen-off ending | the screen stays off after the session and the end chime plays; about 2 idle minutes later the device sleeps; UP/DOWN light the summary and it goes dark again after 10 s; after that key the 10-minute limit applies whether the device stays on the summary or OK returns HOME; a session stopped within 10 s of starting ends dark too | pending |
-| 6 | Night-glow ending | the summary rests at 12%; any key 100%, back to 12% after 10 s | pending |
-| 7 | Bright ending | summary 100%, 30% after 10 s (as v1.4) | pending |
-| 8 | Summary pace line | shown for sessions of 1 minute or more, no overlap with the lines above and below | pending |
-| 9 | Rapid presses | taps at least about 0.12 s apart count one by one (HOME, SETUP, EDIT, VOLUME); a tap followed at once by a 0.2 s press is two steps too; a tap followed at once by a press held for half a second or more is one step (the held press counts as a long-press); a single held key does nothing; single presses and OK long-press unchanged | pending |
-| 10 | Regression | seven rhythms, timed ending, milestones, overview and settings persistence as v1.4 | pending |
-| 11 | Cold boot, no session, left idle | the sleep path with the audio never opened: asleep after 10 minutes, no panic | pending |
-| 12 | Key held at the deadline | hold any key first and keep it held through the 10 minutes (every press and long-press restarts the count): no sleep, one refusal line every 10 s (with the millivolt reading); after release the screen lights and the 10-minute count starts over | pending |
-| 13 | Empty session when audio cannot start | the summary stays lit instead of going black; only testable on a device whose audio init fails, otherwise record as not applicable | pending |
+| 1 | HOME left idle for 10 minutes | serial shows `BREATHE sleep (idle)` and the button handover lines, no panic, USB drops | PASS: asleep exactly 600 s after the wake (23:44:05 to 23:54:05, serial), USB dropped, no panic |
+| 2 | Key wake | `key wake:` followed by `BREATHE ready` within about 1-1.5 s, HOME at 100%, the wake key triggered nothing | PASS: four wakes ready within 0.96 s (serial); HOME at full brightness, the wake key moved nothing (observed) |
+| 3 | Last rhythm remembered | after wake / reboot HOME highlights the last completed rhythm; the first row before any session | PASS: box breathing was practised last; after a reset the log reads `home: rhythm 3 selected` (serial) |
+| 4 | No sleep during a session | 12+ minutes of practice are not interrupted; the summary follows | PASS: a free session of about 12-15 minutes (from 00:06:25) with no sleep entry and no panic (serial); long-press OK opened the summary (observed) |
+| 5 | Screen-off ending | the screen stays off after the session and the end chime plays; about 2 idle minutes later the device sleeps; UP/DOWN light the summary and it goes dark again after 10 s; after that key the 10-minute limit applies whether the device stays on the summary or OK returns HOME; a session stopped within 10 s of starting ends dark too | PASS: the screen stayed off; asleep 2 minutes later when untouched (started 23:21:13, asleep 23:24:23, serial); UP lit the summary, dark again after about 10 s, then asleep 10 minutes after that key (23:28:46 to 23:38:46, serial). Finding: at the default volume 70 the operator could not hear the end chime; fine at 100. Not tested: a session stopped by long-press within 10 s of starting |
+| 6 | Night-glow ending | the summary rests at 12%; any key 100%, back to 12% after 10 s | PASS (observed) |
+| 7 | Bright ending | summary 100%, 30% after 10 s (as v1.4) | PASS (observed) |
+| 8 | Summary pace line | shown for sessions of 1 minute or more, no overlap with the lines above and below | PASS: first round on `fdb037a`, 1-minute session (observed) |
+| 9 | Rapid presses | taps at least about 0.12 s apart count one by one (HOME, SETUP, EDIT, VOLUME); a tap followed at once by a 0.2 s press is two steps too; a tap followed at once by a press held for half a second or more is one step (the held press counts as a long-press); a single held key does nothing; single presses and OK long-press unchanged | PASS: HOME, SETUP, EDIT (first round) and VOLUME +20 / -20 (second round); a single held key did nothing (observed) |
+| 10 | Regression | seven rhythms, timed ending, milestones, overview and settings persistence as v1.4 | PASS: timed ending (several 1-minute sessions), glide direction of the seven rhythms, overview, settings kept across a power cycle (observed); no milestone was reached |
+| 11 | Cold boot, no session, left idle | the sleep path with the audio never opened: asleep after 10 minutes, no panic | PASS: the same run as item 1, audio never opened after boot (serial), asleep after 600 s, no panic |
+| 12 | Key held at the deadline | hold any key first and keep it held through the 10 minutes (every press and long-press restarts the count): no sleep, one refusal line every 10 s (with the millivolt reading); after release the screen lights and the 10-minute count starts over | not tested (optional; needs a key held for 10 minutes) |
+| 13 | Empty session when audio cannot start | the summary stays lit instead of going black; only testable on a device whose audio init fails, otherwise record as not applicable | not applicable (the device's audio works) |
+| 14 | Opening the volume screen | OK on the SETUP volume row opens the screen without a reboot (a defect since v1.3; the build before the fix rebooted all three times in the first v1.5 device round); UP/DOWN adjust the volume, OK returns to SETUP still on the volume row; long-press OK leaves the volume screen without changing the volume; the YOURS row and the STATS row are each entered and left once without a reboot | PASS: three reboots on `fdb037a` in the first round; on the fixed build the screen opens, OK returns with the highlight on the volume row, long-press leaves it unchanged, the YOURS and STATS rows open and close (observed) |
+
+Finding (left for the next version): at the default volume 70 the end
+chime is too quiet, and it is the only completion cue of the screen-off
+ending - make the chime stronger or raise the default volume.
