@@ -13,7 +13,7 @@
 // Side totals over both item lists, maintained by hand to match the copy deck (gen_assets.mjs
 // refuses to build a deck these macros do not know about).
 #define ALMANAC_YI_COUNT 156
-#define ALMANAC_JI_COUNT 156
+#define ALMANAC_JI_COUNT 155
 
 // Faces, in copy-deck order.
 enum { ALMANAC_FACE_ROOM = 0, ALMANAC_FACE_SERVER, ALMANAC_FACE_NETWORK, ALMANAC_FACE_SECURITY, ALMANAC_FACE_PEOPLE, ALMANAC_FACE_CLOUD };

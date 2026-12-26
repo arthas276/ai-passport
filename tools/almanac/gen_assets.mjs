@@ -116,13 +116,14 @@ const list = (section, count) => {
     expect(Array.isArray(items) && items.length === count, `deck section ${section}: expected ${count} numbered items, found ${items?.length}`);
     return items;
 };
-// The six item faces keep their original 20 numbered entries (the 1.1 table cites them) and may
-// only append new ones at the end, so each side's six sections may hold different item counts.
+// Every face keeps at least its original 20 numbered entries. On the 宜 side the original numbers
+// never change and new entries are only appended (the 1.1 table cites them by number); the 忌 side
+// may drop or renumber entries, so each side's six sections may hold different item counts.
 const MIN_ITEMS_PER_FACE = 20;
 const listAtLeast = (section, min) => {
     const items = deck.lists[section];
     expect(Array.isArray(items) && items.length >= min,
-        `deck section ${section}: expected at least ${min} numbered items (the original items keep their numbers, new ones are appended), found ${items?.length}`);
+        `deck section ${section}: expected at least ${min} numbered items (on the 宜 side the original numbers stay and new entries are appended), found ${items?.length}`);
     return items;
 };
 

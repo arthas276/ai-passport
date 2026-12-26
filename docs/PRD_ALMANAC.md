@@ -15,12 +15,12 @@ across deep sleep, and asks again after a power loss.
 
 ## What v1.2 changes
 
-- Word bank: 72 new entries, six per face and side, so each list holds 156 items; new entries
-  keep the old numbering and follow the existing ones.
+- Word bank: 72 new entries, six per face and side, plus one avoided entry dropped (the ones
+  after it move up): 156 encouraged and 155 avoided items.
 - Rotation: inside a face the entries now rotate in order. A face moves to its next entry every
-  other day, so every entry returns every 52 days (before, one entry showed on three alternate
-  days in a row, and a face whose count was a multiple of three never reached two thirds of its
-  entries).
+  other day, so every entry returns every 52 days (50 for the 25-item list). Before, one entry
+  showed on three alternate days in a row, and a face whose count was a multiple of three never
+  reached two thirds of its entries.
 - Keys: fast repeated presses of UP/DOWN no longer skip a step. The shared button driver folds a
   quick second press into a double click; each key now keeps a press chain (`main/almanac_keys.h`)
   that replays that press as a click. A long press still does not change the date.
@@ -28,6 +28,8 @@ across deep sleep, and asks again after a power loss.
   (1900-01-31, 2100-12-31) by the calendar and by the picks.
 - Freshness: `tools/validate.sh --static` checks that the generated content table matches the
   copy deck (needs node).
+- Interface: the encouraged and avoided blocks on the today card keep their place and size (sized
+  for three lines each, text at the top), so flipping the date no longer makes them jump.
 
 The literal on-screen strings are Chinese; `PRD_ALMANAC.zh_CN.md` is the authority for them and
 for the copy deck they come from. This file describes the behaviour in English.
@@ -88,9 +90,9 @@ does not change the date.
 
 ## Picks and rules
 
-- The encouraged and avoided lists each draw three items from a 156-item library across six
+- The encouraged list draws three items from 156 and the avoided list from 155, across six
   faces (machine room, servers, network, data and security, tickets and people, cloud and
-  virtualisation), 26 items per face and side.
+  virtualisation): 26 per face, except 25 avoided items for tickets and people.
 - Rotation: with d the Julian day number, the k-th encouraged item (k = 0, 1, 2) comes from face
   (d + 2k) mod 6 and the k-th avoided item from face (d + 1 + 2k) mod 6; inside a face the item is
   ⌊d/2⌋ mod N with N the face's item count on that side. A face therefore shows one item every
@@ -134,10 +136,11 @@ does not change the date.
   their fill: the encouraged list, lucky hours, auspicious directions and an auspicious day type use
   the night-navy base moved 28 % toward teal `#53D3B5` (`#2B565D`); the avoided list, unlucky hours
   and an inauspicious day type use the base moved 28 % toward cinnabar (`#52333C`). Each of the two
-  lists is one such block with a 22 px solid square label in night-navy type.
+  lists is one such block with a 22 px solid square label in night-navy type, and the two blocks
+  keep their place and size.
 - `main/almanac_view.c` lays each screen out as a scene — boxes first, then every line with its
   window — and `main/almanac_ui.c` only draws that scene.
-- Two WenKai subsets (16 px and 20 px, 906 glyphs including ASCII) plus a 48 px subset of the
+- Two WenKai subsets (16 px and 20 px, 904 glyphs including ASCII) plus a 48 px subset of the
   twelve officer glyphs. Fonts are generated from the string literals of `main/almanac*.{c,h}`;
   the generator fails when a glyph is missing.
 - Layout is checked from real glyph advances: `tests/test_almanac_view.c` runs every screen's scene

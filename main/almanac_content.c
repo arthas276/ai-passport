@@ -78,7 +78,7 @@ static const char *const k_yi[] = {
     "收回离职者的账号",
     "给配线架编号",
     "查一遍域名解析",
-    "留一根控制台线",
+    "留一根console线",
     "抄下运营商电话",
     "核对一遍 VLAN",
     "导出交换机日志",
@@ -285,7 +285,6 @@ static const char *const k_ji[] = {
     "下班后还盯群",
     "报故障不说现象",
     "让实习生背锅",
-    "替销售答应交期",
     "工单放着刷手机",
     "张口就说很简单",
     "会上不说会后说",
@@ -332,11 +331,11 @@ static const uint16_t k_yi_count[] = {
 };
 
 static const uint16_t k_ji_base[] = {
-    0, 26, 52, 78, 104, 130,
+    0, 26, 52, 78, 104, 129,
 };
 
 static const uint16_t k_ji_count[] = {
-    26, 26, 26, 26, 26, 26,
+    26, 26, 26, 26, 25, 26,
 };
 
 static const char *const k_zhixing_name[] = {
@@ -628,7 +627,7 @@ static const char *const k_tool[] = {
     "标签机",
     "测线仪",
     "寻线仪",
-    "控制台线",
+    "console线",
     "手电",
     "内六角",
     "防静电手环",

@@ -281,22 +281,20 @@ static void add_centred(almanac_scene_t *out, int box, int y, almanac_font_t fon
     add_text(out, box, ALMANAC_MARGIN_X, y, ALMANAC_CONTENT_W, font, ink, center, text);
 }
 
-// A tinted block of count text rows with a solid chip holding the 20 px label beside the first
-// row. Returns the block's height.
-static int add_list(almanac_scene_t *out, int y, almanac_box_kind_t kind, almanac_box_kind_t chip_kind,
-                    const char *label, const almanac_line_t *lines, int count) {
+// A tinted block with a solid chip holding the 20 px label beside the first text row. Both list
+// blocks take the full three-row height at their fixed place (ALMANAC_LIST_H, ALMANAC_JI_LIST_Y in
+// almanac_view.h) whatever their line count, so the card does not jump while the day is flipped;
+// the text still starts at the top row.
+static void add_list(almanac_scene_t *out, int y, almanac_box_kind_t kind, almanac_box_kind_t chip_kind,
+                     const char *label, const almanac_line_t *lines, int count) {
     const int chip_y = y + ALMANAC_LIST_PAD + (ALMANAC_ROW16_H - ALMANAC_CHIP_SIZE) / 2;
-    int h = 2 * ALMANAC_LIST_PAD + count * ALMANAC_ROW16_H;
-    const int chip_bottom = chip_y - y + ALMANAC_CHIP_SIZE + ALMANAC_LIST_PAD;
-    if (h < chip_bottom) h = chip_bottom;
-    const int box = add_box(out, ALMANAC_MARGIN_X, y, ALMANAC_CONTENT_W, h, kind);
+    const int box = add_box(out, ALMANAC_MARGIN_X, y, ALMANAC_CONTENT_W, ALMANAC_LIST_H, kind);
     const int chip = add_box(out, ALMANAC_CHIP_X, chip_y, ALMANAC_CHIP_SIZE, ALMANAC_CHIP_SIZE, chip_kind);
     add_text(out, chip, ALMANAC_CHIP_X, chip_y, ALMANAC_CHIP_SIZE, ALM_FONT_20, ALM_INK_NAVY, 1, label);
     for (int i = 0; i < count; ++i) {
         add_text(out, box, ALMANAC_LIST_TEXT_X, y + ALMANAC_LIST_PAD + i * ALMANAC_ROW16_H, ALMANAC_LIST_TEXT_W, ALM_FONT_16,
                  ALM_INK, 0, lines[i].text);
     }
-    return h;
 }
 
 void almanac_scene_today(const almanac_view_day_t *day, const char *zhixing, bool roaming, const char *banner,
@@ -321,9 +319,8 @@ void almanac_scene_today(const almanac_view_day_t *day, const char *zhixing, boo
     add_text(out, seal, ALMANAC_SEAL_X, ALMANAC_SEAL_Y + (ALMANAC_SEAL_SIZE - ALMANAC_FONT48_LINE_H) / 2, ALMANAC_SEAL_SIZE,
              ALM_FONT_48, ALM_INK_BAD, 1, zhixing);
 
-    const int yi_h = add_list(out, ALMANAC_LISTS_Y, ALM_BOX_GOOD, ALM_BOX_CHIP_GOOD, STR_LABEL_YI, day->yi, day->yi_lines);
-    add_list(out, ALMANAC_LISTS_Y + yi_h + ALMANAC_CARD_GAP, ALM_BOX_BAD, ALM_BOX_CHIP_BAD, STR_LABEL_JI, day->ji,
-             day->ji_lines);
+    add_list(out, ALMANAC_LISTS_Y, ALM_BOX_GOOD, ALM_BOX_CHIP_GOOD, STR_LABEL_YI, day->yi, day->yi_lines);
+    add_list(out, ALMANAC_JI_LIST_Y, ALM_BOX_BAD, ALM_BOX_CHIP_BAD, STR_LABEL_JI, day->ji, day->ji_lines);
 }
 
 void almanac_scene_detail(const almanac_view_day_t *day, bool huangdao, almanac_scene_t *out) {

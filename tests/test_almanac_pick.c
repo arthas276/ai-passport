@@ -57,14 +57,15 @@ static void test_deck_example_day(void) {
 }
 
 // The odd half of the rotation gets its own anchor: one day after the example day the deck rule
-// lands on the first entry of the server, security and cloud faces (宜) and of the room, network
-// and people faces (忌). Only the picks are pinned here; 建除, 值神 and the rest are already
-// covered by test_deck_example_day and the sweeps.
+// lands on the first entry of the server, security and cloud faces (宜) and of the room and network
+// faces (忌); the people face (忌) holds one entry fewer, so the same day number turns up its tenth.
+// Only the picks are pinned here; 建除, 值神 and the rest are already covered by test_deck_example_day
+// and the sweeps.
 static void test_deck_odd_day(void) {
     almanac_day_t day;
     almanac_day_compute(almanac_days_from_civil(2026, 11, 24), &day);
     static const char *const yi[] = {"换红灯盘", "备份并验证恢复", "清孤儿镜像"};
-    static const char *const ji[] = {"白天动核心", "接下班前的需求", "动精密空调"};
+    static const char *const ji[] = {"白天动核心", "口头答应不建单", "动精密空调"};
     for (int k = 0; k < ALMANAC_PICKS_PER_SIDE; ++k) {
         CHECK(strcmp(almanac_item_text(ALMANAC_YI, day.yi[k]), yi[k]) == 0,
               "2026-11-24 宜 %d is \"%s\", the deck says \"%s\"", k, almanac_item_text(ALMANAC_YI, day.yi[k]),
@@ -135,7 +136,7 @@ static void test_every_day_is_well_formed(void) {
 static const char *const k_stem_words[10][10] = {
     {"上新", "上架", "新机", NULL}, {"升", "回退包", "回滚", NULL}, {NULL}, {"刷", "固件", NULL}, {"搬迁", "搬机", NULL},
     {"扩", NULL}, {"删库", NULL},
-    {"理线", "线缆", "水晶头", "跳线", "电源线", "清理闲置链路", "线槽", "配线架", "控制台线", NULL}, {"换址", "改地址", NULL},
+    {"理线", "线缆", "水晶头", "跳线", "电源线", "清理闲置链路", "线槽", "配线架", "console", NULL}, {"换址", "改地址", NULL},
     {NULL},
 };
 static const char *const k_branch_words[12][5] = {
@@ -227,7 +228,7 @@ static void test_line_skips_item_matches_the_deck_table(void) {
         {7, ALMANAC_FACE_NETWORK,  7, "清理闲置链路"},
         {7, ALMANAC_FACE_NETWORK, 14, "整理跳线"},
         {7, ALMANAC_FACE_NETWORK, 21, "给配线架编号"},
-        {7, ALMANAC_FACE_NETWORK, 23, "留一根控制台线"},
+        {7, ALMANAC_FACE_NETWORK, 23, "留一根console线"},
         {10, ALMANAC_FACE_SERVER, 11, "重启前先通知"},
         {10, ALMANAC_FACE_SERVER, 20, "重启前拍照留底"},
         {10, ALMANAC_FACE_PEOPLE,  6, "教同事重启"},

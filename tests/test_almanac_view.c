@@ -15,6 +15,8 @@
 #include "almanac_view.h"
 
 static int failures;
+// Days in the scan whose 宜 or 忌 list fits in fewer than the full three lines.
+static int short_list_days;
 
 #define CHECK(cond, ...) do { \
     if (!(cond)) { \
@@ -196,6 +198,50 @@ static void check_scene(const almanac_scene_t *s, const char *tag) {
     }
 }
 
+// The 宜 and 忌 blocks are pinned on the today card: exactly one tinted block of each kind, at
+// the place and size almanac_view.h fixes, whatever the day's line counts are (the chips are
+// ALM_BOX_CHIP_*, the officer seal is ALM_BOX_SEAL).
+_Static_assert(ALMANAC_LISTS_Y == 136 && ALMANAC_JI_LIST_Y == 200 && ALMANAC_LIST_H == 60,
+               "the day card's two list blocks are a design decision: y 136 and 200, 60 px each");
+static void check_today_list_blocks(const almanac_scene_t *s, const char *tag) {
+    int good_n = 0;
+    int bad_n = 0;
+    int good_i = -1;
+    int bad_i = -1;
+    for (int i = 0; i < s->n_boxes; ++i) {
+        if (s->boxes[i].kind == ALM_BOX_GOOD) {
+            ++good_n;
+            good_i = i;
+        } else if (s->boxes[i].kind == ALM_BOX_BAD) {
+            ++bad_n;
+            bad_i = i;
+        }
+    }
+    CHECK(good_n == 1, "%s: %d GOOD blocks on the today card", tag, good_n);
+    CHECK(bad_n == 1, "%s: %d BAD blocks on the today card", tag, bad_n);
+    if (good_n != 1 || bad_n != 1) return;
+    const almanac_box_t *good = &s->boxes[good_i];
+    const almanac_box_t *bad = &s->boxes[bad_i];
+    CHECK(good->x == ALMANAC_MARGIN_X && good->y == ALMANAC_LISTS_Y && good->w == ALMANAC_CONTENT_W
+              && good->h == ALMANAC_LIST_H,
+          "%s: 宜 block is (%d,%d) %dx%d, pinned to (%d,%d) %dx%d", tag, good->x, good->y, good->w, good->h,
+          ALMANAC_MARGIN_X, ALMANAC_LISTS_Y, ALMANAC_CONTENT_W, ALMANAC_LIST_H);
+    CHECK(bad->x == ALMANAC_MARGIN_X && bad->y == ALMANAC_JI_LIST_Y && bad->w == ALMANAC_CONTENT_W
+              && bad->h == ALMANAC_LIST_H,
+          "%s: 忌 block is (%d,%d) %dx%d, pinned to (%d,%d) %dx%d", tag, bad->x, bad->y, bad->w, bad->h,
+          ALMANAC_MARGIN_X, ALMANAC_JI_LIST_Y, ALMANAC_CONTENT_W, ALMANAC_LIST_H);
+    // The lines start at the block's top padding, so a shorter list leaves the blank at the bottom
+    // and neither the block nor its first line moves with the content.
+    int good_first = -1;
+    int bad_first = -1;
+    for (int i = 0; i < s->n_texts; ++i) {
+        if (s->texts[i].box == good_i && (good_first < 0 || s->texts[i].y < good_first)) good_first = s->texts[i].y;
+        if (s->texts[i].box == bad_i && (bad_first < 0 || s->texts[i].y < bad_first)) bad_first = s->texts[i].y;
+    }
+    CHECK(good_first == ALMANAC_LISTS_Y + ALMANAC_LIST_PAD, "%s: 宜 first line at y %d", tag, good_first);
+    CHECK(bad_first == ALMANAC_JI_LIST_Y + ALMANAC_LIST_PAD, "%s: 忌 first line at y %d", tag, bad_first);
+}
+
 static void check_day(const almanac_day_t *day) {
     char tag[48];
     snprintf(tag, sizeof(tag), "day %d", day->jdn);
@@ -203,6 +249,7 @@ static void check_day(const almanac_day_t *day) {
     almanac_view_day(day, &v);
     CHECK(v.yi_lines >= 1 && v.yi_lines <= ALMANAC_LIST_MAX_LINES, "%s: yi lines %d", tag, v.yi_lines);
     CHECK(v.ji_lines >= 1 && v.ji_lines <= ALMANAC_LIST_MAX_LINES, "%s: ji lines %d", tag, v.ji_lines);
+    if (v.yi_lines < ALMANAC_LIST_MAX_LINES || v.ji_lines < ALMANAC_LIST_MAX_LINES) ++short_list_days;
 
     almanac_view_hours_t h;
     almanac_view_hours(day, &h);
@@ -218,10 +265,13 @@ static void check_day(const almanac_day_t *day) {
     const char *zhixing = almanac_zhixing_name(day->zhixing);
     almanac_scene_today(&v, zhixing, false, NULL, &s);
     check_scene(&s, tag);
+    check_today_list_blocks(&s, tag);
     almanac_scene_today(&v, zhixing, true, NULL, &s);
     check_scene(&s, tag);
+    check_today_list_blocks(&s, tag);
     almanac_scene_today(&v, zhixing, false, STR_DATE_LOST, &s);
     check_scene(&s, tag);
+    check_today_list_blocks(&s, tag);
     almanac_scene_detail(&v, day->huangdao, &s);
     check_scene(&s, tag);
     almanac_scene_hours(&h, &s);
@@ -348,6 +398,8 @@ int main(void) {
         almanac_day_compute(jdn, &day);
         check_day(&day);
     }
+    CHECK(short_list_days > 0, "no scanned day draws a 宜 or 忌 block with fewer than %d lines", ALMANAC_LIST_MAX_LINES);
+    printf("short-list days (宜 or 忌 under %d lines): %d\n", ALMANAC_LIST_MAX_LINES, short_list_days);
 
     if (failures != 0) {
         printf("FAIL test_almanac_view (%d failures)\n", failures);

@@ -63,6 +63,11 @@
 #define ALMANAC_CHIP_SIZE 22
 #define ALMANAC_CHIP_X 11
 #define ALMANAC_CHIP_RADIUS 5
+// Both list blocks keep their place and size whatever their line count, so the card does not
+// jump while the day is flipped: each is sized for the most lines it can hold.
+#define ALMANAC_LIST_H (2 * ALMANAC_LIST_PAD + ALMANAC_LIST_MAX_LINES * ALMANAC_ROW16_H)
+#define ALMANAC_JI_LIST_Y (ALMANAC_LISTS_Y + ALMANAC_LIST_H + ALMANAC_CARD_GAP)
+_Static_assert(ALMANAC_JI_LIST_Y + ALMANAC_LIST_H <= ALMANAC_CONTENT_BOTTOM, "the two fixed list blocks must end above the hint pill");
 // Roaming tag: this far right of the date; date and tag are centred as one row.
 #define ALMANAC_ROAM_GAP 6
 
