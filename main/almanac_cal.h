@@ -48,11 +48,15 @@ bool almanac_is_supported_day(int jdn);
 int almanac_supported_min_day(void);
 int almanac_supported_max_day(void);
 
+// Clamps a day into the supported range: an out-of-range input gets the nearest supported day.
+int almanac_clamp_jdn(int jdn);
+
 // Returns ALMANAC_ERR_RANGE outside the supported range.
 int almanac_solar_to_lunar(int jdn, almanac_lunar_t *out);
 
 // The year pillar follows the spring festival (歲次). The month branch changes on the day of each
-// 节 and its stem is derived from the year that began at 立春.
+// 节 and its stem is derived from the year that began at 立春. Days outside the supported range
+// clamp to the nearest supported day, so defensive callers get a record for a real day.
 void almanac_pillars(int jdn, almanac_pillars_t *out);
 
 // 0..59 in the sexagenary cycle, 甲子 = 0.

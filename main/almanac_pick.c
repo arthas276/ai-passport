@@ -38,7 +38,11 @@ static void pick_gods(int jdn, int count, uint32_t hidden, int out[ALMANAC_GODS_
     out[1] = eligible[b];
 }
 
+// The deterministic day record. Days outside the supported range clamp to the
+// nearest supported day (almanac_clamp_jdn), so defensive callers that skip
+// the app-level clamps still get a full record for a real day.
 void almanac_day_compute(int jdn, almanac_day_t *out) {
+    jdn = almanac_clamp_jdn(jdn);
     memset(out, 0, sizeof(*out));
     out->jdn = jdn;
     almanac_solar_to_lunar(jdn, &out->lunar);

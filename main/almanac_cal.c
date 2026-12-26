@@ -50,6 +50,14 @@ bool almanac_is_supported_day(int jdn) {
     return jdn >= almanac_supported_min_day() && jdn <= almanac_supported_max_day();
 }
 
+// The same bounds almanac_solar_to_lunar judges ALMANAC_ERR_RANGE on: an
+// out-of-range input gets the nearest supported day.
+int almanac_clamp_jdn(int jdn) {
+    if (jdn < almanac_supported_min_day()) return almanac_supported_min_day();
+    if (jdn > almanac_supported_max_day()) return almanac_supported_max_day();
+    return jdn;
+}
+
 int almanac_day_index(int jdn) {
     return ((jdn + 49) % 60 + 60) % 60;
 }
@@ -99,30 +107,41 @@ int almanac_solar_to_lunar(int jdn, almanac_lunar_t *out) {
     return ALMANAC_ERR_RANGE;
 }
 
+// Clamps a civil year into the solar-term (节) table's range and returns that
+// year's row; almanac_month_branch and almanac_pillars share the clamp.
+static const almanac_jie_year_t *jie_year_for(int *year) {
+    if (*year < ALMANAC_YEAR_MIN) *year = ALMANAC_YEAR_MIN;
+    if (*year > ALMANAC_YEAR_MAX) *year = ALMANAC_YEAR_MAX;
+    return &almanac_jie_years[*year - ALMANAC_YEAR_MIN];
+}
+
 // Month branch that began with the most recent 节.
 int almanac_month_branch(int jdn) {
     static const int8_t k_branch_after_jie[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0};
     almanac_ymd_t ymd;
     almanac_civil_from_days(jdn, &ymd);
     int year = ymd.year;
-    if (year < ALMANAC_YEAR_MIN) year = ALMANAC_YEAR_MIN;
-    if (year > ALMANAC_YEAR_MAX) year = ALMANAC_YEAR_MAX;
-    const almanac_jie_year_t *jie = &almanac_jie_years[year - ALMANAC_YEAR_MIN];
+    const almanac_jie_year_t *jie = jie_year_for(&year);
     for (int i = 11; i >= 0; --i) {
         if (jdn >= almanac_days_from_civil(year, jie->month[i], jie->day[i])) return k_branch_after_jie[i];
     }
     return 0;
 }
 
+// Year, month and day pillars. Days outside the supported range clamp to the
+// nearest supported day (almanac_clamp_jdn), so defensive callers that skip
+// the app-level clamps still get a record for a real day.
 void almanac_pillars(int jdn, almanac_pillars_t *out) {
-    almanac_lunar_t lunar;
-    almanac_solar_to_lunar(jdn, &lunar);
+    jdn = almanac_clamp_jdn(jdn);
+    almanac_lunar_t lunar = {0};
+    // Clamped above, so this fills lunar; zeroed as a defensive fallback.
+    (void)almanac_solar_to_lunar(jdn, &lunar);
     out->year_stem = (lunar.year - 4) % 10;
     out->year_branch = (lunar.year - 4) % 12;
 
     almanac_ymd_t ymd;
     almanac_civil_from_days(jdn, &ymd);
-    const almanac_jie_year_t *jie = &almanac_jie_years[ymd.year - ALMANAC_YEAR_MIN];
+    const almanac_jie_year_t *jie = jie_year_for(&ymd.year);
     const int lichun_year =
         jdn >= almanac_days_from_civil(ymd.year, jie->month[1], jie->day[1]) ? ymd.year : ymd.year - 1;
     const int first_month_stem = (2 * ((lichun_year - 4) % 10) + 2) % 10; // stem of that year's 寅 month

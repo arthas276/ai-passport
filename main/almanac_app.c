@@ -1,11 +1,13 @@
 // main/almanac_app.c — almanac state machine: screens, keys, clock, power and deep sleep.
 //
-// One input task drains a key queue under bsp_lvgl_lock; one 250 ms LVGL timer advances the
+// One key task drains a key queue under bsp_lvgl_lock and polls the key-chain
+// recovery when its wait times out (ALMANAC_KEYS_POLL_MS); one 250 ms LVGL timer advances the
 // idle-power policy and requests deep sleep. Calendar maths and text live in [PURE] modules
 // (almanac_cal / almanac_pick / almanac_view); drawing lives in almanac_ui.c.
 #include "almanac_app.h"
 
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
@@ -13,6 +15,7 @@
 #include "almanac_cal.h"
 #include "almanac_clock.h"
 #include "almanac_content.h"
+#include "almanac_keys.h"
 #include "almanac_pick.h"
 #include "almanac_power.h"
 #include "almanac_store.h"
@@ -39,6 +42,12 @@ static const char *TAG = "almanac";
 
 #define TICK_MS 250u
 #define BATTERY_TICKS 20u // one I2C read every 5 s
+// Key-chain recovery poll beat (almanac_keys.h): the key task waits on its
+// queue with this timeout and polls the long-press recovery when no event
+// arrives, so a held chain press is judged within one beat even when
+// nothing else happens. Same value as the LVGL tick; the two timers are
+// independent.
+#define ALMANAC_KEYS_POLL_MS 250u
 
 enum { MENU_CALIBRATE = 0, MENU_TODAY, MENU_PICK, MENU_HELP, MENU_ABOUT };
 
@@ -60,6 +69,7 @@ typedef enum {
 typedef struct {
     int button;
     int event;
+    int64_t when_us; // driver-report instant stamped in main.c's on_key
 } almanac_key_t;
 
 static struct {
@@ -81,7 +91,13 @@ static struct {
     screen_id_t back; // where HELP / ABOUT return to
 } s_app;
 
-static QueueHandle_t s_keys;
+static QueueHandle_t s_key_queue;
+// UP/DOWN key-chain recovery (almanac_keys.h): the driver swallows fast press
+// chains, so each direction key owns one recovery state. Indexed by the
+// stable BSP order (bsp_button.h); OK bypasses the recovery entirely.
+static almanac_keys_t s_keys[2];
+_Static_assert(BSP_BTN_UP == 0 && BSP_BTN_DOWN == 1,
+               "s_keys is indexed by the fixed BSP UP/DOWN order");
 static almanac_power_t s_power;
 static uint32_t s_soc_tick;
 static volatile bool s_sleep_requested;
@@ -475,119 +491,161 @@ static void tick(lv_timer_t *timer) {
     if (almanac_power_should_sleep(&s_power)) request_sleep();
 }
 
-static void handle_key(int button, int event) {
+// One UP/DOWN click: the CLICK branch of the old handle_key, unchanged.
+static void step_key(int button) {
+    const bool up = button == BSP_BTN_UP;
+    const int delta = up ? -1 : 1;
+    switch (s_app.screen) {
+    case SCR_TODAY:
+    case SCR_DETAIL:
+    case SCR_HOURS:
+    case SCR_DIRS:
+    case SCR_FORTUNE:
+        load_day(s_app.view_day + delta);
+        render();
+        return;
+    case SCR_MENU:
+        menu_move(delta);
+        render();
+        return;
+    case SCR_PICK:
+        pick_move(delta);
+        render();
+        return;
+    case SCR_SETUP:
+        wizard_step(delta);
+        return;
+    default:
+        return;
+    }
+}
+
+// One OK click: the OK CLICK branch of the old handle_key, unchanged.
+static void ok_click(void) {
+    switch (s_app.screen) {
+    case SCR_TODAY:
+    case SCR_DETAIL:
+    case SCR_HOURS:
+    case SCR_DIRS:
+    case SCR_FORTUNE:
+        next_page();
+        return;
+    case SCR_MENU:
+        menu_run();
+        return;
+    case SCR_PICK:
+        pick_search();
+        render();
+        return;
+    case SCR_RESULT:
+        s_app.screen = SCR_PICK;
+        render();
+        return;
+    case SCR_SETUP:
+        wizard_step(0);
+        return;
+    case SCR_CONFIRM:
+        setup_confirm();
+        return;
+    case SCR_HELP:
+    case SCR_ABOUT:
+        s_app.screen = s_app.back;
+        render();
+        return;
+    default:
+        return;
+    }
+}
+
+// One OK long press: the OK LONG branch of the old handle_key, unchanged.
+static void ok_long(void) {
+    switch (s_app.screen) {
+    case SCR_TODAY:
+    case SCR_DETAIL:
+    case SCR_HOURS:
+    case SCR_DIRS:
+    case SCR_FORTUNE:
+    case SCR_PICK:
+    case SCR_RESULT:
+        s_app.menu_sel = 0;
+        s_app.screen = SCR_MENU;
+        render();
+        return;
+    case SCR_MENU:
+        s_app.screen = SCR_TODAY;
+        render();
+        return;
+    case SCR_HELP:
+    case SCR_ABOUT:
+        s_app.screen = SCR_MENU;
+        render();
+        return;
+    case SCR_SETUP:
+        // An unconfirmed date cannot be dropped: the card keeps the reminder in its date line.
+        load_day(wizard_day());
+        s_app.screen = SCR_TODAY;
+        render();
+        return;
+    case SCR_CONFIRM:
+        if (s_app.setup_from_lost) {
+            s_app.screen = SCR_SETUP;
+        } else {
+            load_day(wizard_day());
+            s_app.screen = SCR_TODAY;
+        }
+        render();
+        return;
+    default:
+        return;
+    }
+}
+
+static void handle_key(int btn, int event, int64_t when_us) {
     almanac_power_activity(&s_power);
     s_sleep_requested = false;
     bsp_display_backlight(ALMANAC_BACKLIGHT_ACTIVE);
-    if (event == BSP_BTN_RELEASE) return;
-
-    const bool up = button == BSP_BTN_UP;
-    const bool down = button == BSP_BTN_DOWN;
-    const bool ok = button == BSP_BTN_OK;
-
-    if (event == BSP_BTN_CLICK && (up || down)) {
-        const int delta = up ? -1 : 1;
-        switch (s_app.screen) {
-        case SCR_TODAY:
-        case SCR_DETAIL:
-        case SCR_HOURS:
-        case SCR_DIRS:
-        case SCR_FORTUNE:
-            load_day(s_app.view_day + delta);
-            render();
-            return;
-        case SCR_MENU:
-            menu_move(delta);
-            render();
-            return;
-        case SCR_PICK:
-            pick_move(delta);
-            render();
-            return;
-        case SCR_SETUP:
-            wizard_step(delta);
-            return;
-        default:
-            return;
+    if (btn != BSP_BTN_OK) {
+        // The driver only reports the three keys; anything else must not
+        // index s_keys[] (defensive - unreachable with the current BSP).
+        if (btn < BSP_BTN_UP || btn > BSP_BTN_DOWN) return;
+        // UP/DOWN feed the recovery (almanac_keys.h): it re-derives one CLICK
+        // per lock-level press - fast repeated presses act one by one - and
+        // only its CLICK output steps the view. LONG/DOUBLE/RELEASE outputs
+        // are dropped (no UP/DOWN hold action exists).
+        almanac_keys_out_t out;
+        int n = almanac_keys_feed(&s_keys[btn], event, when_us, &out);
+        for (int i = 0; i < n; i++) {
+            if (out.ev[i] == BSP_BTN_CLICK) step_key(btn);
         }
+        return;
     }
+    // OK bypasses the recovery: CLICK / LONG as before, every other event
+    // (PRESS / RELEASE / DOUBLE) is ignored - the old behaviour.
+    if (event == BSP_BTN_CLICK) ok_click();
+    if (event == BSP_BTN_LONG) ok_long();
+}
 
-    if (event == BSP_BTN_CLICK && ok) {
-        switch (s_app.screen) {
-        case SCR_TODAY:
-        case SCR_DETAIL:
-        case SCR_HOURS:
-        case SCR_DIRS:
-        case SCR_FORTUNE:
-            next_page();
-            return;
-        case SCR_MENU:
-            menu_run();
-            return;
-        case SCR_PICK:
-            pick_search();
-            render();
-            return;
-        case SCR_RESULT:
-            s_app.screen = SCR_PICK;
-            render();
-            return;
-        case SCR_SETUP:
-            wizard_step(0);
-            return;
-        case SCR_CONFIRM:
-            setup_confirm();
-            return;
-        case SCR_HELP:
-        case SCR_ABOUT:
-            s_app.screen = s_app.back;
-            render();
-            return;
-        default:
-            return;
-        }
+// Key-chain long-press recovery beat (almanac_keys.h), run by key_task when
+// its queue wait times out: while a chain press (count >= 2) is still held
+// past the long threshold, the recovery reports the missing CLICKs early -
+// the library's repeat chain has no long branch, so nothing would ever
+// arrive. LONG/DOUBLE outputs are dropped (no UP/DOWN hold action exists).
+// Both keys are judged on the same poll instant first and only then
+// dispatched: a dispatch renders, and the second judgement must not sit
+// behind that render nor read a shifted beat. The recovered CLICKs only
+// step the view; key activity stays counted in handle_key, so the
+// dim/deep-sleep idle timing is unaffected (a recovered CLICK always lands
+// within about one press of its PRESS event).
+static void keys_poll(void) {
+    almanac_keys_out_t out_up;
+    almanac_keys_out_t out_down;
+    const int n_up = almanac_keys_long_due(&s_keys[BSP_BTN_UP], esp_timer_get_time(), &out_up);
+    const int n_down = almanac_keys_long_due(&s_keys[BSP_BTN_DOWN], esp_timer_get_time(), &out_down);
+    for (int i = 0; i < n_up; i++) {
+        if (out_up.ev[i] == BSP_BTN_CLICK) step_key(BSP_BTN_UP);
     }
-
-    if (event == BSP_BTN_LONG && ok) {
-        switch (s_app.screen) {
-        case SCR_TODAY:
-        case SCR_DETAIL:
-        case SCR_HOURS:
-        case SCR_DIRS:
-        case SCR_FORTUNE:
-        case SCR_PICK:
-        case SCR_RESULT:
-            s_app.menu_sel = 0;
-            s_app.screen = SCR_MENU;
-            render();
-            return;
-        case SCR_MENU:
-            s_app.screen = SCR_TODAY;
-            render();
-            return;
-        case SCR_HELP:
-        case SCR_ABOUT:
-            s_app.screen = SCR_MENU;
-            render();
-            return;
-        case SCR_SETUP:
-            // An unconfirmed date cannot be dropped: the card keeps the reminder in its date line.
-            load_day(wizard_day());
-            s_app.screen = SCR_TODAY;
-            render();
-            return;
-        case SCR_CONFIRM:
-            if (s_app.setup_from_lost) {
-                s_app.screen = SCR_SETUP;
-            } else {
-                load_day(wizard_day());
-                s_app.screen = SCR_TODAY;
-            }
-            render();
-            return;
-        default:
-            return;
-        }
+    for (int i = 0; i < n_down; i++) {
+        if (out_down.ev[i] == BSP_BTN_CLICK) step_key(BSP_BTN_DOWN);
     }
 }
 
@@ -597,26 +655,48 @@ static void button_callback(bsp_btn_t button, bsp_btn_ev_t event, void *user) {
     on_key((int)button, (int)event);
 }
 
+// The key task owns all key handling: one queued event per iteration (fed
+// under the LVGL lock), and - when no event arrives within the poll beat -
+// the key-chain long-press recovery (almanac_keys.h). Polling here, in the
+// same task and under the same lock as the feeding, cannot judge a
+// still-held press while its RELEASE is already dequeued but not yet fed:
+// keys_poll() runs only when the queue is still empty once the lock is
+// held, and an event that arrives during the lock wait is received and fed
+// on the next iteration before any poll can run.
 static void key_task(void *arg) {
     (void)arg;
     almanac_key_t key;
-    while (xQueueReceive(s_keys, &key, portMAX_DELAY) == pdTRUE) {
-        if (!bsp_lvgl_lock(300)) {
-            ESP_LOGW(TAG, "lvgl lock timeout, key dropped b=%d e=%d", key.button, key.event);
+    for (;;) {
+        const bool have_key = xQueueReceive(s_key_queue, &key, pdMS_TO_TICKS(ALMANAC_KEYS_POLL_MS)) == pdTRUE;
+        if (have_key) {
+            if (!bsp_lvgl_lock(300)) {
+                ESP_LOGW(TAG, "lvgl lock timeout, key dropped b=%d e=%d", key.button, key.event);
+                continue;
+            }
+            handle_key(key.button, key.event, key.when_us);
+            bsp_lvgl_unlock();
             continue;
         }
-        handle_key(key.button, key.event);
+        // Poll beat timed out. Take the lock first, then re-check the queue:
+        // an event that arrived during the lock wait stays queued, so this
+        // poll is skipped and the next xQueueReceive feeds it at once - it
+        // may be the RELEASE ending the press, and the still-held press
+        // must only be judged once the queue is empty again.
+        if (!bsp_lvgl_lock(300)) continue;
+        if (uxQueueMessagesWaiting(s_key_queue) == 0) keys_poll();
         bsp_lvgl_unlock();
     }
 }
 
-void almanac_app_button_event(int button, int event) {
-    almanac_key_t key = {.button = button, .event = event};
-    if (s_keys) (void)xQueueSend(s_keys, &key, 0);
+void almanac_app_button_event(int button, int event, int64_t when_us) {
+    almanac_key_t key = {.button = button, .event = event, .when_us = when_us};
+    if (s_key_queue) (void)xQueueSend(s_key_queue, &key, 0);
 }
 
 esp_err_t almanac_app_start(void) {
     memset(&s_app, 0, sizeof(s_app));
+    almanac_keys_reset(&s_keys[0]);
+    almanac_keys_reset(&s_keys[1]);
     almanac_power_reset(&s_power);
     s_sleep_requested = false;
     s_app.battery_soc = -1;
@@ -634,8 +714,8 @@ esp_err_t almanac_app_start(void) {
     (void)bsp_audio_init();
     (void)bsp_audio_sleep();
 
-    s_keys = xQueueCreate(8, sizeof(almanac_key_t));
-    if (!s_keys || xTaskCreate(key_task, "almanac_key", 4096, NULL, 6, NULL) != pdPASS) return ESP_FAIL;
+    s_key_queue = xQueueCreate(8, sizeof(almanac_key_t));
+    if (!s_key_queue || xTaskCreate(key_task, "almanac_key", 4096, NULL, 6, NULL) != pdPASS) return ESP_FAIL;
 
     const int64_t now = now_seconds();
     s_app.clock_valid = almanac_clock_is_valid(now);

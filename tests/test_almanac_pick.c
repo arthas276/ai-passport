@@ -1,4 +1,5 @@
 // tests/test_almanac_pick.c — host test: the deterministic day record and the lucky-date search.
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -180,6 +181,33 @@ static void test_hidden_lucky_god_stays_hidden(void) {
     CHECK(shown == 0, "变更一次过 is shown on %d 乙, 丑 or 酉 days", shown);
 }
 
+// Defensive callers that skip the app-level clamps still get a full record
+// for the nearest supported day: one day before the range computes as the
+// first supported day, one day after as the last, and so do the extremes.
+static void test_day_compute_clamps_to_boundaries(void) {
+    almanac_day_t edge;
+    almanac_day_t day;
+    const int min = almanac_supported_min_day();
+    const int max = almanac_supported_max_day();
+    almanac_day_compute(min, &edge);
+    almanac_day_compute(min - 1, &day);
+    CHECK(day.jdn == min && memcmp(&edge, &day, sizeof(edge)) == 0,
+          "day_compute(min - 1) matches day_compute(1900-01-31)");
+    almanac_day_compute(0, &day);
+    CHECK(day.jdn == min && memcmp(&edge, &day, sizeof(edge)) == 0,
+          "day_compute(0) matches day_compute(1900-01-31)");
+    almanac_day_compute(INT_MIN, &day);
+    CHECK(day.jdn == min && memcmp(&edge, &day, sizeof(edge)) == 0,
+          "day_compute(INT_MIN) matches day_compute(1900-01-31)");
+    almanac_day_compute(max, &edge);
+    almanac_day_compute(max + 1, &day);
+    CHECK(day.jdn == max && memcmp(&edge, &day, sizeof(edge)) == 0,
+          "day_compute(max + 1) matches day_compute(2100-12-31)");
+    almanac_day_compute(INT_MAX, &day);
+    CHECK(day.jdn == max && memcmp(&edge, &day, sizeof(edge)) == 0,
+          "day_compute(INT_MAX) matches day_compute(2100-12-31)");
+}
+
 static void test_lucky_dates(void) {
     const int start = almanac_days_from_civil(2026, 11, 23);
     int cutover = -1;
@@ -247,6 +275,7 @@ int main(void) {
     test_baiji_keeps_its_action_off_the_card();
     test_no_item_starves();
     test_hidden_lucky_god_stays_hidden();
+    test_day_compute_clamps_to_boundaries();
     test_lucky_dates();
     if (failures == 0) {
         printf("PASS test_almanac_pick\n");

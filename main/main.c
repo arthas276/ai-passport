@@ -1,6 +1,7 @@
 // main/main.c — almanac start-up: wake guard, key forwarding and app start (the family's entry
 // structure: otp, idiom and pwcard use the same shape).
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "almanac_app.h"
 
@@ -20,15 +21,20 @@ static key_guard_t s_key_guard;
 static volatile bool s_input_ready;
 
 void on_key(int button, int event) {
+    // The driver-report instant, taken once at the top: it stamps the event
+    // (when_us below) and consumes the wake guard on the same clock, so the
+    // key-chain recovery judges report times, not the input task's later
+    // handling delay (almanac_keys.h, Mechanics).
+    const int64_t now_us = esp_timer_get_time();
     const bool was_armed = s_key_guard.armed;
-    if (key_guard_consume(&s_key_guard, event == BSP_BTN_RELEASE, esp_timer_get_time())) {
+    if (key_guard_consume(&s_key_guard, event == BSP_BTN_RELEASE, now_us)) {
         if (was_armed && !s_key_guard.armed) {
             ESP_LOGI(TAG, "wake key released, keys are active again");
         }
         return;
     }
     if (!s_input_ready) return;
-    almanac_app_button_event(button, event);
+    almanac_app_button_event(button, event, now_us);
 }
 
 void app_main(void) {

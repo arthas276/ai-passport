@@ -176,6 +176,14 @@ run_static_checks() {
         main/almanac_content.c main/almanac_tables.c \
         -o "${test_dir}/test_almanac_view"
     "${test_dir}/test_almanac_view"
+    # UP/DOWN key-chain recovery (v1.2 phase 1): include set identical to
+    # test_bsp_button. No -O: the local cc shim defines NDEBUG at -O1 and
+    # above, and this test is meaningless without assert().
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+        -Itests/bsp_stubs -Icomponents/bsp/include -Imain \
+        tests/test_almanac_keys.c -o "${test_dir}/test_almanac_keys"
+    "${test_dir}/test_almanac_keys"
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_almanac_keys_pins.py
     rm -rf "${test_dir}"
     echo "Host tests: PASS"
     if [[ "${demo_present}" != 1 ]]; then

@@ -1,4 +1,5 @@
 // tests/test_almanac_cal.c — host test: the calendar engine against independent golden vectors.
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 
@@ -142,6 +143,44 @@ static void test_lunar_boundaries(void) {
           "2100-12-31 is 腊月初一");
 }
 
+static bool pillars_equal(const almanac_pillars_t *a, const almanac_pillars_t *b) {
+    return a->year_stem == b->year_stem && a->year_branch == b->year_branch
+           && a->month_stem == b->month_stem && a->month_branch == b->month_branch
+           && a->day_stem == b->day_stem && a->day_branch == b->day_branch;
+}
+
+// Defensive callers that skip the app-level clamps still get the nearest
+// supported day: one day before the range computes as the first supported
+// day, one day after as the last, and so do the extreme inputs.
+static void test_clamp_jdn_bounds(void) {
+    const int min = almanac_supported_min_day();
+    const int max = almanac_supported_max_day();
+    CHECK(almanac_clamp_jdn(min) == min && almanac_clamp_jdn(max) == max, "in-range days pass through");
+    CHECK(almanac_clamp_jdn(min - 1) == min && almanac_clamp_jdn(0) == min && almanac_clamp_jdn(INT_MIN) == min,
+          "days before the range clamp to 1900-01-31");
+    CHECK(almanac_clamp_jdn(max + 1) == max && almanac_clamp_jdn(INT_MAX) == max,
+          "days after the range clamp to 2100-12-31");
+}
+
+static void test_pillars_clamp_to_boundary_days(void) {
+    almanac_pillars_t edge;
+    almanac_pillars_t out;
+    const int min = almanac_supported_min_day();
+    const int max = almanac_supported_max_day();
+    almanac_pillars(min, &edge);
+    almanac_pillars(min - 1, &out);
+    CHECK(pillars_equal(&edge, &out), "pillars(min - 1) matches pillars(1900-01-31)");
+    almanac_pillars(0, &out);
+    CHECK(pillars_equal(&edge, &out), "pillars(0) matches pillars(1900-01-31)");
+    almanac_pillars(INT_MIN, &out);
+    CHECK(pillars_equal(&edge, &out), "pillars(INT_MIN) matches pillars(1900-01-31)");
+    almanac_pillars(max, &edge);
+    almanac_pillars(max + 1, &out);
+    CHECK(pillars_equal(&edge, &out), "pillars(max + 1) matches pillars(2100-12-31)");
+    almanac_pillars(INT_MAX, &out);
+    CHECK(pillars_equal(&edge, &out), "pillars(INT_MAX) matches pillars(2100-12-31)");
+}
+
 static void test_civil_helpers(void) {
     CHECK(almanac_days_in_month(2024, 2) == 29 && almanac_days_in_month(2025, 2) == 28, "February lengths");
     CHECK(almanac_is_leap_year(2000) && !almanac_is_leap_year(1900) && !almanac_is_leap_year(2026),
@@ -192,6 +231,8 @@ int main(void) {
     test_golden_hours();
     test_pinned_days();
     test_lunar_boundaries();
+    test_clamp_jdn_bounds();
+    test_pillars_clamp_to_boundary_days();
     test_civil_helpers();
     test_direction_tables();
     test_hour_structure();
