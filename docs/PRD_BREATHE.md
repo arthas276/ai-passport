@@ -165,11 +165,12 @@ inhale -> hold -> top-up (INHALE2, SIGH preset only) -> exhale -> hold2.
   '- : +', so the en build cannot reuse it. The six Chinese hints are
   width-checked by
   tests/test_hint_budget.py; the English text by
-  tests/test_breath_en_layout.py. CI builds only the default (Chinese)
-  variant, so run the firmware gate once by hand with `BREATH_LANG=en`
-  before an overseas release; the variable is read at configure time only,
-  and switching language needs a fresh build directory or an
-  `idf.py reconfigure` first.
+  tests/test_breath_en_layout.py. CI's Firmware checks also runs a parallel
+  job that builds the English-default variant (see
+  docs/development/ci/CI-validation.md); the firmware for an overseas
+  release still comes from the archived gate build, not from CI artifacts.
+  The variable is read at configure time only, and switching language needs
+  a fresh build directory or an `idf.py reconfigure` first.
 
 ## 5. Technical Architecture
 

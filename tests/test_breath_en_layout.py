@@ -319,6 +319,90 @@ class EnBuildWiringTest(unittest.TestCase):
         self.assertIn('message(FATAL_ERROR "BREATH_LANG must be \'zh\' or \'en\'")',
                       cmake)
 
+    def test_ci_workflow_pins_firmware_en_job(self) -> None:
+        # Pins the CI wiring in .github/workflows/firmware-checks.yml that
+        # the required checks depend on: the firmware-en job id and its
+        # display name, the three steps guarded by the language switch
+        # (ccache, build, upload), the BREATH_LANG=en build command, both
+        # artifact names, and the absence of a build matrix. All matches are
+        # whole lines (compared after strip); line endings are normalized.
+        text = (ROOT / ".github" / "workflows" / "firmware-checks.yml"
+                ).read_text(encoding="utf-8").replace("\r\n", "\n")
+        stripped = [line.strip() for line in text.split("\n")]
+
+        # 1. The job id and its display name.
+        job_ids = stripped.count("firmware-en:")
+        self.assertEqual(
+            job_ids, 1,
+            f"workflow must define the firmware-en: job id exactly once, "
+            f"found {job_ids}")
+        en_at = stripped.index("firmware-en:")
+        en = stripped[en_at:]
+        en_name = "name: ESP-IDF 5.5.3 firmware (English default)"
+        self.assertEqual(
+            en.count(en_name), 1,
+            f"firmware-en must declare the name line {en_name!r} exactly "
+            f"once, found {en.count(en_name)}")
+
+        # 2. Exactly three language-switch guards, all inside firmware-en.
+        guard = "if: hashFiles('main/breath_text.h') != ''"
+        guards = [i for i, line in enumerate(stripped) if line == guard]
+        self.assertEqual(
+            len(guards), 3,
+            f"the language-switch guard must appear exactly 3 times "
+            f"(ccache, build, upload), found {len(guards)}")
+        self.assertEqual(
+            [i for i in guards if i <= en_at], [],
+            "every language-switch guard must sit inside firmware-en (after "
+            f"the 'firmware-en:' line), found at lines {guards}")
+
+        # 3. The en build env and command inside the firmware-en job.
+        env_lines = en.count("-e BREATH_LANG=en")
+        self.assertEqual(
+            env_lines, 1,
+            f"firmware-en must pass -e BREATH_LANG=en to the build container "
+            f"exactly once, found {env_lines}")
+        commands = en.count("command: ./tools/validate.sh --firmware")
+        self.assertEqual(
+            commands, 1,
+            f"firmware-en must run './tools/validate.sh --firmware' exactly "
+            f"once, found {commands}")
+
+        # 4. Both artifact names: the en one and the untouched default one.
+        en_artifact = "name: firmware-en-${{ github.run_id }}"
+        base_artifact = "name: firmware-${{ github.run_id }}"
+        self.assertEqual(
+            stripped.count(en_artifact), 1,
+            f"the en artifact must be named {en_artifact!r} exactly once, "
+            f"found {stripped.count(en_artifact)}")
+        self.assertIn(en_artifact, en,
+                      "the en artifact must be uploaded inside firmware-en")
+        self.assertEqual(
+            stripped.count(base_artifact), 1,
+            f"the default build's artifact must stay named {base_artifact!r} "
+            f"exactly once, found {stripped.count(base_artifact)}")
+        self.assertLess(
+            stripped.index(base_artifact), en_at,
+            "the default build's artifact must stay in the job before "
+            "firmware-en:")
+
+        # 5. The default job keeps its suffix-less display name, before en.
+        base_name = "name: ESP-IDF 5.5.3 firmware"
+        self.assertEqual(
+            stripped.count(base_name), 1,
+            f"the default job's name line {base_name!r} (no suffix) must "
+            f"appear exactly once, found {stripped.count(base_name)}")
+        self.assertLess(
+            stripped.index(base_name), en_at,
+            "the default job's name line must precede firmware-en:")
+
+        # 6. No build matrix anywhere: it would rename the jobs that the
+        # required checks refer to.
+        self.assertNotIn(
+            "matrix:", text,
+            "workflow must not contain 'matrix:' (a matrix would rename the "
+            "jobs required checks refer to)")
+
     def test_dependencies_lock_lvgl_version(self) -> None:
         lock = ROOT / "dependencies.lock"
         if not lock.is_file():

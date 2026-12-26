@@ -16,6 +16,11 @@
 - **Firmware checks**（`firmware-checks.yml`）：在全新隔离的构建/配置目录中，使用 ESP-IDF 5.5.3 /
   ESP32-C3 运行 `./tools/validate.sh --firmware`，验证编译、0x0 合并固件的偏移与内容，并保留 7 天
   Actions artifact。
+- **Firmware checks，英文默认**（`firmware-checks.yml`）：另有一个并列任务
+  `ESP-IDF 5.5.3 firmware (English default)`，用环境变量 `BREATH_LANG=en` 运行同一条
+  `./tools/validate.sh --firmware`。它的缓存、构建、上传三个步骤只在分支带语言开关
+  （存在 `main/breath_text.h`）时运行，其余分支跳过；产物以 `firmware-en-<run_id>` 保留
+  7 天。现有 `ESP-IDF 5.5.3 firmware` 任务的名称与行为不变，不影响必需检查。
 
 ## 路径过滤
 
@@ -28,7 +33,10 @@
 被路径过滤跳过的 workflow 不会为那个 job 产生 check run。若未来把 firmware job 设为 **required**
 状态检查，纯文档的 pull request 将没有 firmware check 可满足，从而可能阻塞合并。在把 firmware job
 设为 required 之前请谨记这一点；若确需 required，必须重新审视路径过滤（例如把 job 拆出一个
-文档专用的 pass/fail 桩，或改用单一无条件 workflow）。
+文档专用的 pass/fail 桩，或改用单一无条件 workflow）。上文的英文默认固件任务在该工作流
+每次运行时都存在（被路径过滤整体跳过的运行两个任务都没有）；不带语言开关的分支上，它的缓存、
+构建、上传三个步骤被跳过、该 job 仍显示为通过，在那里不增加任何约束；带语言开关的分支上
+它是一次真实构建，可能失败。
 
 两个工作流都只有 `contents: read` 权限、不使用仓库 secrets，因此可以安全验证来自 fork 的 PR。
 所有 GitHub Actions 固定到完整 commit SHA；升级时必须核对官方版本、更新 SHA 注释并运行 `actionlint`。

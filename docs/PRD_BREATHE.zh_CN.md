@@ -136,9 +136,10 @@
   （A–I、K–P、R–Y，缺 J、Q、Z），没有小写字母，也没有 '-'、':'、
   '+'，英文构建无法复用它。六条中文提示由 tests/test_hint_budget.py
   量宽，英文文案由
-  tests/test_breath_en_layout.py 量宽。CI 只构建默认（中文）变体，
-  海外发布前要手工带 `BREATH_LANG=en` 跑一次固件门禁；该变量只在
-  配置阶段读取，切换语言要用新的构建目录或先 `idf.py reconfigure`。
+  tests/test_breath_en_layout.py 量宽。CI 的 Firmware checks 另有一个并列
+  任务构建英文默认变体（见 docs/development/ci/CI-validation.md）；海外发布
+  用的固件仍取自归档的门禁构建，不用 CI 产物。该变量只在配置阶段读取，
+  切换语言要用新的构建目录或先 `idf.py reconfigure`。
 
 ## 5. 技术架构
 

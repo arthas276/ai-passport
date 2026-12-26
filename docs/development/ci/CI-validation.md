@@ -18,6 +18,14 @@ Two workflows validate pull requests: `.github/workflows/static-checks.yml` and
   `./tools/validate.sh --firmware` for ESP32-C3 in a fresh isolated
   build/configuration directory, verifies the build and the merged `0x0` image
   contents/offsets, and retains the artifact for seven days.
+- **Firmware checks, English default** (`firmware-checks.yml`): a parallel
+  job, `ESP-IDF 5.5.3 firmware (English default)`, runs the same
+  `./tools/validate.sh --firmware` with the environment variable
+  `BREATH_LANG=en`. Its cache, build, and upload steps run only on branches
+  that carry the language switch (`main/breath_text.h` exists) and are
+  skipped elsewhere; its artifact is retained as `firmware-en-<run_id>` for
+  seven days. The existing `ESP-IDF 5.5.3 firmware` job keeps its name and
+  behavior, so required checks are unaffected.
 
 ## Path filtering
 
@@ -36,6 +44,11 @@ documentation-only pull request would have no firmware check to satisfy and coul
 block merging. Keep this in mind before marking the firmware job required; if it
 is required, the path filter must be revisited (for example, split the job into a
 documentation-only pass/fail stub, or use a single unconditional workflow).
+The English-default firmware job above is part of every run of this workflow
+(runs the path filter skips entirely have neither job). On branches without
+the switch its cache, build and upload steps are skipped and the job still
+reports success, so there it adds no constraint; on branches that carry the
+switch it is a real build that can fail.
 
 Both workflows have only `contents: read` and use no repository secrets, so they
 can validate fork pull requests. Every GitHub Action is pinned to a full commit
