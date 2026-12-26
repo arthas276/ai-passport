@@ -11,15 +11,14 @@
 #include "breath_idle.h"
 #include "breath_keys.h"
 #include "breath_store.h"
-#include "breath_strings.h"   // v1.4 generated Chinese UI strings
+#include "breath_text.h"      // UI language: breath_strings.h (zh default)
+                              // or breath_strings_en.h (BREATH_LANG=en)
 #include "bsp_battery.h"
 #include "bsp_display.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lvgl.h"
 #include <stdio.h>
-
-LV_FONT_DECLARE(breath_font_20);
 
 // Palette: family night-navy baseline (same base as EAR/OTP/TUNER), with
 // the app's teal kept as its identity accent (v1.4).
@@ -38,7 +37,8 @@ LV_FONT_DECLARE(breath_font_20);
 #define SETTINGS_ROWS 5u   // DURATION / GLOW / VOLUME / YOURS / STATS (v1.4)
 #define EDIT_ROWS 4u       // IN / HOLD / OUT / HOLD2 (v1.3)
 
-// v1.4 Chinese display names (the engine table keeps ASCII labels).
+// Display names: Chinese by default, English in the en build (the engine
+// table keeps ASCII labels).
 static const char *const MODE_ZH[BREATH_PATTERN_COUNT] = {
     STR_MODE_FLOW, STR_MODE_CALM, STR_MODE_SIGH, STR_MODE_BOX,
     STR_MODE_SLEEP, STR_MODE_WAKE, STR_MODE_YOURS,
@@ -141,7 +141,7 @@ static lv_obj_t *screen_create(void) {
 
 static void header(lv_obj_t *scr, const char *title, bool zh) {
     lv_obj_t *t = lv_label_create(scr);
-    lv_obj_set_style_text_font(t, zh ? &breath_font_20 : &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(t, zh ? BREATHE_TEXT_FONT : &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(t, lv_color_hex(C_INK), 0);
     lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 10);
     lv_label_set_text(t, title);
@@ -197,11 +197,13 @@ static void apply_custom(void) {
     breath_engine_set_custom(&p);   // store bounds make this always true
 }
 
-// Bottom hint pill: 232x34 rounded bar, one centered breath_font_20
-// line (v1.4 Chinese hints; widths frozen by tests/test_hint_budget.py).
-// Every line must stay inside the 204 px text budget; tests/
-// test_hint_budget.py freezes the font advance table and re-measures each
-// hint_pill_set line against it.
+// Bottom hint pill: 232x34 rounded bar, one centered BREATHE_VALUE_FONT
+// line (v1.4 hints: WenKai 20 subset in the Chinese default build,
+// Montserrat 14 in the en build). Every line must stay inside the 204 px
+// text budget; tests/test_hint_budget.py parses the WenKai subset live
+// from the generated font source and measures each hint_pill_set line
+// against a frozen montserrat_14 table; the English hints are measured by
+// tests/test_breath_en_layout.py (T2) against its frozen tables.
 static lv_obj_t *hint_pill_create(lv_obj_t *parent) {
     lv_obj_t *pill = lv_obj_create(parent);
     lv_obj_remove_style_all(pill);
@@ -215,7 +217,7 @@ static lv_obj_t *hint_pill_create(lv_obj_t *parent) {
     lv_obj_remove_flag(pill, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *label = lv_label_create(pill);
     lv_obj_remove_style_all(label);
-    lv_obj_set_style_text_font(label, &breath_font_20, 0);
+    lv_obj_set_style_text_font(label, BREATHE_VALUE_FONT, 0);
     lv_obj_set_style_text_color(label, lv_color_hex(C_DIM), 0);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(label, 216);
@@ -256,7 +258,7 @@ static void enter_home(void) {
     header(scr, "BREATHE", false);
 
     // v1.3: 8 rows (7 patterns + SETUP) at a 33 px pitch in 30 px cards;
-    // montserrat_20 (line height 23) fits the 24 px inner band with pad 3.
+    // montserrat_20 (line height 22) fits the 24 px inner band with pad 3.
     for (uint8_t i = 0; i < HOME_ROWS; i++) {
         int y = 38 + (int)i * 33;
         s_cards[i] = lv_obj_create(scr);
@@ -269,7 +271,7 @@ static void enter_home(void) {
         lv_obj_remove_flag(s_cards[i], LV_OBJ_FLAG_SCROLLABLE);
 
         lv_obj_t *primary = lv_label_create(s_cards[i]);
-        lv_obj_set_style_text_font(primary, &breath_font_20, 0);
+        lv_obj_set_style_text_font(primary, BREATHE_TEXT_FONT, 0);
         lv_obj_set_style_text_color(primary, lv_color_hex(C_INK), 0);
         lv_obj_align(primary, LV_ALIGN_LEFT_MID, 4, 0);
         lv_label_set_text(primary, i < BREATH_PATTERN_COUNT
@@ -277,9 +279,10 @@ static void enter_home(void) {
 
         s_subs[i] = lv_label_create(s_cards[i]);
         // v1.4: numeric pattern subs stay on Montserrat 14; the SETUP row
-        // carries Chinese setting values and uses the WenKai subset.
+        // carries Chinese setting values and uses the WenKai subset (the
+        // en build keeps every sub on Montserrat via BREATHE_VALUE_FONT).
         lv_obj_set_style_text_font(s_subs[i],
-                                   i == SETUP_ROW ? &breath_font_20
+                                   i == SETUP_ROW ? BREATHE_VALUE_FONT
                                                   : &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(s_subs[i], lv_color_hex(C_DIM), 0);
         lv_obj_align(s_subs[i], LV_ALIGN_RIGHT_MID, -4, 0);
@@ -332,16 +335,17 @@ static void enter_settings(void) {
         lv_obj_remove_flag(s_set_cards[i], LV_OBJ_FLAG_SCROLLABLE);
 
         lv_obj_t *primary = lv_label_create(s_set_cards[i]);
-        lv_obj_set_style_text_font(primary, &breath_font_20, 0);
+        lv_obj_set_style_text_font(primary, BREATHE_TEXT_FONT, 0);
         lv_obj_set_style_text_color(primary, lv_color_hex(C_INK), 0);
         lv_obj_align(primary, LV_ALIGN_LEFT_MID, 4, 0);
         lv_label_set_text(primary, NAMES[i]);
 
         s_set_subs[i] = lv_label_create(s_set_cards[i]);
         // v1.4: DURATION/GLOW values are Chinese (WenKai); VOLUME "70%" and
-        // the YOURS numeric summary stay on Montserrat.
+        // the YOURS numeric summary stay on Montserrat. The en build keeps
+        // every value on Montserrat via BREATHE_VALUE_FONT.
         lv_obj_set_style_text_font(s_set_subs[i],
-                                   (i == 0u || i == 1u) ? &breath_font_20
+                                   (i == 0u || i == 1u) ? BREATHE_VALUE_FONT
                                                         : &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(s_set_subs[i], lv_color_hex(C_DIM), 0);
         lv_obj_align(s_set_subs[i], LV_ALIGN_RIGHT_MID, -4, 0);
@@ -394,13 +398,13 @@ static void enter_edit(void) {
         lv_obj_remove_flag(s_edit_cards[i], LV_OBJ_FLAG_SCROLLABLE);
 
         lv_obj_t *primary = lv_label_create(s_edit_cards[i]);
-        lv_obj_set_style_text_font(primary, &breath_font_20, 0);
+        lv_obj_set_style_text_font(primary, BREATHE_TEXT_FONT, 0);
         lv_obj_set_style_text_color(primary, lv_color_hex(C_INK), 0);
         lv_obj_align(primary, LV_ALIGN_LEFT_MID, 4, 0);
         lv_label_set_text(primary, NAMES[i]);
 
         s_edit_subs[i] = lv_label_create(s_edit_cards[i]);
-        lv_obj_set_style_text_font(s_edit_subs[i], &breath_font_20, 0);
+        lv_obj_set_style_text_font(s_edit_subs[i], BREATHE_VALUE_FONT, 0);
         lv_obj_set_style_text_color(s_edit_subs[i], lv_color_hex(C_DIM), 0);
         lv_obj_align(s_edit_subs[i], LV_ALIGN_RIGHT_MID, -4, 0);
         lv_label_set_text(s_edit_subs[i], "");
@@ -507,7 +511,7 @@ static void enter_session(void) {
     s_dim_pct = dim_target();
 
     lv_obj_t *hint = lv_label_create(scr);
-    lv_obj_set_style_text_font(hint, &breath_font_20, 0);
+    lv_obj_set_style_text_font(hint, BREATHE_TEXT_FONT, 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(C_DIM), 0);
     lv_obj_align(hint, LV_ALIGN_TOP_LEFT, 10, 10);
     lv_label_set_text(hint, STR_SESSION_END);
@@ -519,7 +523,7 @@ static void enter_session(void) {
     refresh_battery();
 
     s_phase = lv_label_create(scr);
-    lv_obj_set_style_text_font(s_phase, &breath_font_20, 0);
+    lv_obj_set_style_text_font(s_phase, BREATHE_TEXT_FONT, 0);
     lv_obj_set_style_text_color(s_phase, lv_color_hex(C_INK), 0);
     lv_obj_align(s_phase, LV_ALIGN_TOP_MID, 0, 46);
     lv_label_set_text(s_phase, STR_PHASE_READY);
@@ -549,7 +553,7 @@ static void enter_session(void) {
     lv_label_set_text(s_count, "3");
 
     s_cyc = lv_label_create(scr);
-    lv_obj_set_style_text_font(s_cyc, &breath_font_20, 0);
+    lv_obj_set_style_text_font(s_cyc, BREATHE_TEXT_FONT, 0);
     lv_obj_set_style_text_color(s_cyc, lv_color_hex(C_DIM), 0);
     lv_obj_align(s_cyc, LV_ALIGN_BOTTOM_LEFT, 14, -10);
     lv_label_set_text(s_cyc, "0 " STR_SESSION_CYC);
@@ -581,7 +585,7 @@ static void enter_summary(void) {
     lv_label_set_text_fmt(big, "%lu", (unsigned long)s_sum_cycles);
 
     lv_obj_t *unit = lv_label_create(scr);
-    lv_obj_set_style_text_font(unit, &breath_font_20, 0);
+    lv_obj_set_style_text_font(unit, BREATHE_TEXT_FONT, 0);
     lv_obj_set_style_text_color(unit, lv_color_hex(C_DIM), 0);
     lv_obj_align(unit, LV_ALIGN_TOP_MID, 0, 112);
     lv_label_set_text(unit, STR_SUM_CYC_UNIT);
@@ -596,10 +600,11 @@ static void enter_summary(void) {
 
     // Breathing pace this session (v1.2): cycles per guided minute, the
     // number FLOW players try to hold near 5.5. v1.5: Chinese line in the
-    // 20 px subset at y 166 (line height 21, ends above the total at 190).
+    // 20 px subset at y 166 (line height 21, ends above the total at 190);
+    // the en build renders it in Montserrat 14 via BREATHE_VALUE_FONT.
     if (s_sum_ms >= 60000u) {
         lv_obj_t *pace = lv_label_create(scr);
-        lv_obj_set_style_text_font(pace, &breath_font_20, 0);
+        lv_obj_set_style_text_font(pace, BREATHE_VALUE_FONT, 0);
         lv_obj_set_style_text_color(pace, lv_color_hex(C_DIM), 0);
         lv_obj_align(pace, LV_ALIGN_TOP_MID, 0, 166);
         lv_label_set_text_fmt(pace, STR_SUM_PACE " %lu.%lu " STR_UNIT_PER_MIN,
@@ -610,17 +615,17 @@ static void enter_summary(void) {
     }
 
     lv_obj_t *tot = lv_label_create(scr);
-    lv_obj_set_style_text_font(tot, &breath_font_20, 0);
+    lv_obj_set_style_text_font(tot, BREATHE_VALUE_FONT, 0);
     lv_obj_set_style_text_color(tot, lv_color_hex(C_DIM), 0);
     lv_obj_align(tot, LV_ALIGN_TOP_MID, 0, 190);
-    lv_label_set_text_fmt(tot, STR_SUM_TOTAL " %lu " STR_UNIT_MIN " · %lu "
-                          STR_UNIT_TIMES,
+    lv_label_set_text_fmt(tot, STR_SUM_TOTAL " %lu " STR_UNIT_MIN BREATHE_SUM_SEP
+                          "%lu " STR_UNIT_TIMES,
                           (unsigned long)s_save.minutes,
                           (unsigned long)s_save.sessions);
 
     if (s_milestone_hit) {
         lv_obj_t *ms_val = lv_label_create(scr);
-        lv_obj_set_style_text_font(ms_val, &breath_font_20, 0);
+        lv_obj_set_style_text_font(ms_val, BREATHE_VALUE_FONT, 0);
         lv_obj_set_style_text_color(ms_val, lv_color_hex(C_ACCENT), 0);
         lv_obj_align(ms_val, LV_ALIGN_TOP_MID, 0, 224);
         lv_label_set_text_fmt(ms_val, STR_SUM_MILESTONE " %lu " STR_UNIT_MIN,
@@ -641,7 +646,7 @@ static void enter_stats(void) {
     header(scr, STR_SET_STATS, true);
 
     s_stats_last = lv_label_create(scr);
-    lv_obj_set_style_text_font(s_stats_last, &breath_font_20, 0);
+    lv_obj_set_style_text_font(s_stats_last, BREATHE_TEXT_FONT, 0);
     lv_obj_set_style_text_color(s_stats_last, lv_color_hex(C_DIM), 0);
     lv_obj_align(s_stats_last, LV_ALIGN_TOP_MID, 0, 42);
     if (s_save.sessions == 0u) {
@@ -664,13 +669,13 @@ static void enter_stats(void) {
         lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
 
         lv_obj_t *name = lv_label_create(row);
-        lv_obj_set_style_text_font(name, &breath_font_20, 0);
+        lv_obj_set_style_text_font(name, BREATHE_TEXT_FONT, 0);
         lv_obj_set_style_text_color(name, lv_color_hex(C_INK), 0);
         lv_obj_align(name, LV_ALIGN_LEFT_MID, 4, 0);
         lv_label_set_text(name, MODE_ZH[i]);
 
         lv_obj_t *val = lv_label_create(row);
-        lv_obj_set_style_text_font(val, &breath_font_20, 0);
+        lv_obj_set_style_text_font(val, BREATHE_VALUE_FONT, 0);
         lv_obj_set_style_text_color(val, lv_color_hex(C_DIM), 0);
         lv_obj_align(val, LV_ALIGN_RIGHT_MID, -4, 0);
         lv_label_set_text_fmt(val, "%lu " STR_UNIT_MIN,

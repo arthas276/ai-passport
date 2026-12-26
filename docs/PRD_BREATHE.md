@@ -2,7 +2,7 @@
 
 # BREATHE - Pocket Breathing Coach
 
-> Status: v1.4 released (community revision 6511, 2026-11-22); v1.5 verified on the device, not yet published
+> Status: v1.5 released (CN community project 1339, revision 9408, 2026-12-25, firmware 30db5a8b...); the English-default build is released on the overseas site (project 311, revision 438, firmware 3bb193c8..., 2026-12-25)
 > Hardware: FoloToy AI Passport (ESP32-C3, 240x320 ST7789P3, 3 ADC buttons, ES8311)
 > Target branch: feature/breathe (from upstream main; v1.5 merges upstream
 > main at b2c65ce, PR #160)
@@ -153,6 +153,23 @@ inhale -> hold -> top-up (INHALE2, SIGH preset only) -> exhale -> hold2.
   holds fade to silence; a SIGH top-up glides E4->G4 (330->392 Hz) and
   patterns with a top-up exhale from G4 down to A3; end chime E5->A5;
   volume follows the setting (constants BREATH_HZ_* in breath.h).
+- UI language is chosen at compile time; the default build is Chinese
+  (WenKai 20 px subset). Setting the environment variable `BREATH_LANG=en`
+  for `tools/validate.sh --firmware` produces the English-default build for
+  the overseas channel: every string renders in the built-in Montserrat
+  fonts (main/breath_strings_en.h; the wording follows v1.3, with
+  deliberate changes: the phase words IN/HOLD/OUT, ALL DONE, CYC, RUNS,
+  NOTHING YET, and the HOLD-based hints). The WenKai subset carries
+  all digits plus '%', ',', '.', '/' and 23 uppercase letters (A-I,
+  K-P, R-Y; missing J, Q, Z); it has no lowercase letters and none of
+  '- : +', so the en build cannot reuse it. The six Chinese hints are
+  width-checked by
+  tests/test_hint_budget.py; the English text by
+  tests/test_breath_en_layout.py. CI builds only the default (Chinese)
+  variant, so run the firmware gate once by hand with `BREATH_LANG=en`
+  before an overseas release; the variable is read at configure time only,
+  and switching language needs a fresh build directory or an
+  `idf.py reconfigure` first.
 
 ## 5. Technical Architecture
 
@@ -192,6 +209,10 @@ main/
                       each press on the driver's report times
   breath_font_20.c   - v1.4 generated 20 px WenKai subset (glyph-audited
   breath_strings.h     by tools/breathe/gen_assets.mjs; STR_* macros)
+  breath_text.h      - compile-time language dispatch (BREATH_LANG=en ->
+                      breath_strings_en.h + Montserrat 20/14 aliases;
+                      default: breath_strings.h + the WenKai subset)
+  breath_strings_en.h - hand-maintained English STR_* set (same 43 macros)
   breath_ui.c/.h     - LVGL: HOME / SETUP / VOLUME / EDIT / SESSION /
                       SUMMARY / STATS screens + idle dim (breath_idle) +
                       battery refresh; v1.5 UP/DOWN clicks replayed through
@@ -203,7 +224,8 @@ main/
                       enter_deep_sleep() sleeps in a fixed order
 tests/test_breath_engine.c, tests/test_breath_tone.c,
 tests/test_breath_idle.c, tests/test_breath_keys.c,
-tests/test_breath_sleep_contract.py, tests/test_breath_keys_pins.py
+tests/test_breath_sleep_contract.py, tests/test_breath_keys_pins.py,
+tests/test_breath_en_layout.py
 ```
 
 [PURE] modules: zero IDF/LVGL deps; compile with cc -std=c11 -Wall -Wextra
@@ -273,3 +295,27 @@ log and "observed" is what the operator saw.
 Finding (left for the next version): at the default volume 70 the end
 chime is too quiet, and it is the only completion cue of the screen-off
 ending - make the chime stronger or raise the default volume.
+
+Known finding (left for the next version, 2026-12-25): in the Chinese
+default build, the SETUP YOURS row overflows its 180 px budget by about
+5 px when all four custom values are 10 s - the name plus the
+"10 + 10 + 10 + 10" sub-line measures 184.88 px; the HOME row of the
+same pair has a 194 px budget and does not overflow. The English build
+measures 177.44 px and stays within both budgets.
+
+English-default build (overseas site, 2026-12-25): the published firmware
+comes from source snapshot `d2b66c5`; the firmware gate passed
+(`BREATH_LANG=en tools/validate.sh --firmware`, version string `d2b66c5`,
+merged image 902,096 bytes, sha256
+`3bb193c8f59a469ccf664714b5e502aea69f0540565201d8ad1de70d26abae79`;
+the Chinese default build of the same snapshot is 920,064 bytes, sha256
+`45a94e9c49c7cdadac209ab947e3b9cd072ca5a551e87f5211071c4cd7ea49ba`).
+The same `main/` sources are also in the commit "feat(breathe): add an
+English-default build for the overseas site" on `feature/breathe`.
+Two device rounds: the first flashed the pre-fix English build
+`9f34bdf2...` and walked HOME, SETUP, VOLUME, EDIT, STATS, SESSION and
+SUMMARY - all normal; the second flashed the published `3bb193c8...` and
+re-checked the three reworded hints ("HOLD OK: END" on SESSION, "OK: SET
+HOLD OK: BACK" on SETUP, "OK: SAVE  HOLD OK: BACK" on the last EDIT
+row) - shown in full. No panic in either serial log; the boot log carries
+the "BREATHE ui: English default build" line (observed + serial).

@@ -318,4 +318,7 @@ void app_main(void) {
         s_input_ready = true;
     }
     ESP_LOGI(TAG, "BREATHE ready");
+#if defined(BREATH_LANG_EN) && BREATH_LANG_EN
+    ESP_LOGI(TAG, "BREATHE ui: English default build (BREATH_LANG=en)");
+#endif
 }

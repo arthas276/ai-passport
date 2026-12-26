@@ -117,6 +117,7 @@ run_static_checks() {
     "${test_dir}/test_breath_keys"
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_breath_sleep_contract.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_breath_keys_pins.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_breath_en_layout.py
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Icomponents/bsp/src \
         tests/test_bsp_display_rounding.c components/bsp/src/bsp_display_rounding.c \
         -o "${test_dir}/test_bsp_display_rounding"

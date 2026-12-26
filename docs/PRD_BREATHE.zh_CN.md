@@ -2,7 +2,7 @@
 
 # BREATHE - 口袋呼吸教练
 
-> 状态：v1.4 已发布（社区 revision 6511，2026-11-22）；v1.5 已完成真机验证，待发布
+> 状态：v1.5 已发布（国内社区项目 1339，revision 9408，2026-12-25，固件 30db5a8b…）；英文默认构建发布于海外站（项目 311，revision 438，固件 3bb193c8…，2026-12-25）
 > 硬件：FoloToy AI Passport（ESP32-C3、240x320 ST7789P3、三 ADC 按键、ES8311）
 > 目标分支：feature/breathe（基于上游 main；v1.5 合并上游 main 至 b2c65ce，
 > 含 PR #160）
@@ -127,6 +127,18 @@
   淡出为静音；SIGH 补吸再上滑 E4->G4（330->392 Hz），含补吸的模式
   呼气自 G4 长落至 A3；结束尾音 E5->A5；音量跟随设置（实现见
   breath.h 的 BREATH_HZ_* 常量）。
+- 界面语言是编译期选择，默认构建为中文（文楷 20 px 子集）。为
+  `tools/validate.sh --firmware` 设置环境变量 `BREATH_LANG=en` 即产出
+  英文默认构建，面向海外站：全部文字改用固件自带的 Montserrat 字体
+  （main/breath_strings_en.h；措辞以 v1.3 为主，有意改动的有相位词
+  IN/HOLD/OUT、ALL DONE、CYC、RUNS、NOTHING YET 和 HOLD 系列
+  提示）。文楷子集含全部数字以及 '%'、','、'.'、'/' 和 23 个大写字母
+  （A–I、K–P、R–Y，缺 J、Q、Z），没有小写字母，也没有 '-'、':'、
+  '+'，英文构建无法复用它。六条中文提示由 tests/test_hint_budget.py
+  量宽，英文文案由
+  tests/test_breath_en_layout.py 量宽。CI 只构建默认（中文）变体，
+  海外发布前要手工带 `BREATH_LANG=en` 跑一次固件门禁；该变量只在
+  配置阶段读取，切换语言要用新的构建目录或先 `idf.py reconfigure`。
 
 ## 5. 技术架构
 
@@ -160,6 +172,10 @@ main/
                       模块按驱动上报的时刻补发每一次按下
   breath_font_20.c   - v1.4 生成的 20px 文楷子集（tools/breathe/
   breath_strings.h     gen_assets.mjs 生成并审计字形；STR_* 宏）
+  breath_text.h      - 编译期语言分发（BREATH_LANG=en -> breath_strings_en.h
+                      + Montserrat 20/14 别名；默认：breath_strings.h +
+                      文楷子集）
+  breath_strings_en.h - 手工维护的英文 STR_* 集合（同样 43 条宏）
   breath_ui.c/.h     - LVGL：HOME / SETUP / VOLUME / EDIT / SESSION /
                       SUMMARY / STATS 七屏 + 空闲调光（breath_idle）+
                       电量刷新；v1.5 上下键经 breath_keys 补发单击
@@ -169,7 +185,8 @@ main/
                       enter_deep_sleep() 按固定顺序进入深睡
 tests/test_breath_engine.c, tests/test_breath_tone.c,
 tests/test_breath_idle.c, tests/test_breath_keys.c,
-tests/test_breath_sleep_contract.py, tests/test_breath_keys_pins.py
+tests/test_breath_sleep_contract.py, tests/test_breath_keys_pins.py,
+tests/test_breath_en_layout.py
 ```
 
 [PURE] 模块：零 IDF/LVGL 依赖；cc -std=c11 -Wall -Wextra -Werror
@@ -235,3 +252,23 @@ NVS）。第一轮用修复前的 `fdb037a`，发现进入音量屏重启（第 
 
 发现（待定下一版）：默认音量 70 下结束音偏弱，而它是熄屏档唯一的
 完成提示——加强结束音或调高默认音量。
+
+已知观感问题（待定下一版，2026-12-25）：中文默认构建的设置页「我的
+节奏」一行，四个自定义值全为 10 秒时名称与数值合计 184.88px，超出
+180px 预算约 5px（主页同一行预算 194px，不超）；英文构建为
+177.44px，两处都不超。
+
+英文默认构建（海外站，2026-12-25）：发布固件来自源码快照 `d2b66c5`，
+固件门禁通过（`BREATH_LANG=en tools/validate.sh --firmware`，版本串
+`d2b66c5`，合并镜像 902,096 字节，sha256
+`3bb193c8f59a469ccf664714b5e502aea69f0540565201d8ad1de70d26abae79`；
+同一快照的中文默认构建 920,064 字节，sha256
+`45a94e9c49c7cdadac209ab947e3b9cd072ca5a551e87f5211071c4cd7ea49ba`）。
+同一份 `main/` 源码也在 `feature/breathe` 的提交
+「feat(breathe): add an English-default build for the overseas site」里。
+真机两轮：第一轮刷订正前的英文构建 `9f34bdf2…`，逐屏查看主页、设置、
+音量、编辑、总览、练习、小结，全部正常；第二轮刷发布用的 `3bb193c8…`，
+复看改过措辞的三条提示（练习页「HOLD OK: END」、设置页「OK: SET
+HOLD OK: BACK」、编辑页末行「OK: SAVE  HOLD OK: BACK」），显示完整。
+两轮串口日志无 panic；启动日志有 `BREATHE ui: English default build`
+一行（观察 + 串口）。
