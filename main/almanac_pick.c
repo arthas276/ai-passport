@@ -13,16 +13,19 @@ static bool skipped_by_lines(const int lines[2], int item) {
 }
 
 // Copy-deck rule: the k-th 宜 comes from face (d + 2k) mod 6 and the k-th 忌 from the faces one step
-// later; inside a face the item is (⌊d/2⌋ + k) mod 20. An 宜 item that a 彭祖百忌 line of the day
-// keeps off the card is replaced by the next item of the same face.
-static int pick_item(int jdn, int face, int k, const int lines[2], bool exclude) {
-    int index = (int)(((jdn / 2) + k) % ALMANAC_ITEMS_PER_FACE);
-    for (int step = 0; step < ALMANAC_ITEMS_PER_FACE; ++step) {
-        const int item = face * ALMANAC_ITEMS_PER_FACE + index;
+// later; inside a face the item is ⌊d/2⌋ mod N, N being the face's item count on that side, so each
+// of its items comes up again every 2N days. An 宜 item that a 彭祖百忌 line of the day keeps off the
+// card is replaced by the next item of the same face (N tries, then the face's first item).
+static int pick_item(int jdn, int face, almanac_side_t side, const int lines[2], bool exclude) {
+    const int base = almanac_item_base(side, face);
+    const int count = almanac_item_count(side, face);
+    int index = almanac_rotation_index(jdn, count);
+    for (int step = 0; step < count; ++step) {
+        const int item = base + index;
         if (!exclude || !skipped_by_lines(lines, item)) return item;
-        index = (index + 1) % ALMANAC_ITEMS_PER_FACE;
+        index = (index + 1) % count;
     }
-    return face * ALMANAC_ITEMS_PER_FACE;
+    return base;
 }
 
 static void pick_gods(int jdn, int count, uint32_t hidden, int out[ALMANAC_GODS_PER_SIDE]) {
@@ -62,8 +65,8 @@ void almanac_day_compute(int jdn, almanac_day_t *out) {
     out->baiji[0] = out->pillars.day_stem;
     out->baiji[1] = 10 + out->pillars.day_branch;
     for (int k = 0; k < ALMANAC_PICKS_PER_SIDE; ++k) {
-        out->yi[k] = pick_item(jdn, (jdn + 2 * k) % ALMANAC_FACE_COUNT, k, out->baiji, true);
-        out->ji[k] = pick_item(jdn, (jdn + 1 + 2 * k) % ALMANAC_FACE_COUNT, k, out->baiji, false);
+        out->yi[k] = pick_item(jdn, (jdn + 2 * k) % ALMANAC_FACE_COUNT, ALMANAC_YI, out->baiji, true);
+        out->ji[k] = pick_item(jdn, (jdn + 1 + 2 * k) % ALMANAC_FACE_COUNT, ALMANAC_JI, out->baiji, false);
     }
 
     const uint32_t hidden = almanac_hidden_lucky_gods(out->baiji[0]) | almanac_hidden_lucky_gods(out->baiji[1]);

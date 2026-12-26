@@ -8,8 +8,11 @@
 //
 // Usage, from the repository root:
 //   bun tools/almanac/gen_assets.mjs [--font <LXGWWenKai-Regular.ttf>] [--lvfc <lv_font_conv.js>]
-//        [--content-only]
+//        [--content-only] [--check]
 //
+// --check only verifies freshness: it rebuilds almanac_content.c in memory, compares it with the
+// file on disk (CRLF normalized) and exits 0 when current, 1 when stale — it writes nothing and
+// never touches the fonts.
 // The two 16/20 px subsets cover every character of every string literal (after comments are
 // stripped), so a glyph can only be missing when a string is built at runtime from characters
 // that appear nowhere else. The audit at the end fails the run in that case.
@@ -67,7 +70,9 @@ function parseDeck(text) {
         if (!section) continue;
         const item = /^(\d+)\. (.+)$/.exec(line);
         if (item) {
-            (lists[section] ??= []).push(item[2]);
+            // trim(): the line-level strip above only removes trailing whitespace, so a double
+            // space after the number would otherwise keep a leading space in the entry text.
+            (lists[section] ??= []).push(item[2].trim());
             continue;
         }
         if (line.startsWith("|")) {
@@ -111,20 +116,67 @@ const list = (section, count) => {
     expect(Array.isArray(items) && items.length === count, `deck section ${section}: expected ${count} numbered items, found ${items?.length}`);
     return items;
 };
+// The six item faces keep their original 20 numbered entries (the 1.1 table cites them) and may
+// only append new ones at the end, so each side's six sections may hold different item counts.
+const MIN_ITEMS_PER_FACE = 20;
+const listAtLeast = (section, min) => {
+    const items = deck.lists[section];
+    expect(Array.isArray(items) && items.length >= min,
+        `deck section ${section}: expected at least ${min} numbered items (the original items keep their numbers, new ones are appended), found ${items?.length}`);
+    return items;
+};
 
 // ---------------------------------------------------------------------------
 // Content.
 // ---------------------------------------------------------------------------
 const yi = [];
 const ji = [];
+const yiBase = [];
+const yiCount = [];
+const jiBase = [];
+const jiCount = [];
 FACES.forEach((face, f) => {
     const want = `${face}｜宜`;
     const key = `3.${f * 2 + 1}`;
     expect(deck.heads[key] === want, `deck heading ${key} is "${deck.heads[key]}", expected "${want}"`);
     expect(deck.heads[`3.${f * 2 + 2}`] === `${face}｜忌`, `deck heading 3.${f * 2 + 2} is not the 忌 list of ${face}`);
-    yi.push(...list(key, 20));
-    ji.push(...list(`3.${f * 2 + 2}`, 20));
+    const faceYi = listAtLeast(key, MIN_ITEMS_PER_FACE);
+    const faceJi = listAtLeast(`3.${f * 2 + 2}`, MIN_ITEMS_PER_FACE);
+    yiBase.push(yi.length);
+    yiCount.push(faceYi.length);
+    yi.push(...faceYi);
+    jiBase.push(ji.length);
+    jiCount.push(faceJi.length);
+    ji.push(...faceJi);
 });
+
+// One side must not carry the same text twice; point at both deck positions when it does.
+for (const [items, sideName, base, firstSection] of [[yi, "宜", yiBase, 1], [ji, "忌", jiBase, 2]]) {
+    const first = new Map();
+    const where = (i) => {
+        let f = base.length - 1;
+        while (base[f] > i) --f;
+        return `deck section 3.${f * 2 + firstSection} item ${i - base[f] + 1}`;
+    };
+    for (let i = 0; i < items.length; ++i) {
+        const prev = first.get(items[i]);
+        expect(prev === undefined, `duplicate ${sideName} item "${items[i]}": ${where(prev)} and ${where(i)} both list it`);
+        first.set(items[i], i);
+    }
+}
+
+// The side totals are maintained by hand in main/almanac_content.h; refuse to build a deck the
+// header does not know about yet.
+const contentHeader = readFileSync(join(MAIN, "almanac_content.h"), "utf8");
+const headerTotal = (name) => {
+    const m = new RegExp(`^#define ${name} (\\d+)\\s*$`, "m").exec(contentHeader);
+    expect(m, `main/almanac_content.h: no "#define ${name} <n>" (keep the deck's side total there)`);
+    return Number(m[1]);
+};
+expect(headerTotal("ALMANAC_YI_COUNT") === yi.length,
+    `main/almanac_content.h: ALMANAC_YI_COUNT is ${headerTotal("ALMANAC_YI_COUNT")} but the deck now holds ${yi.length} 宜 items — update main/almanac_content.h`);
+expect(headerTotal("ALMANAC_JI_COUNT") === ji.length,
+    `main/almanac_content.h: ALMANAC_JI_COUNT is ${headerTotal("ALMANAC_JI_COUNT")} but the deck now holds ${ji.length} 忌 items — update main/almanac_content.h`);
 
 const zhixingRows = rows("2.3", "神");
 expect(zhixingRows.length === 12 && zhixingRows.map((r) => r[0]).join("") === ZHIXING.join(""), "deck section 2.3: expected the twelve 建除 gods in order");
@@ -186,7 +238,7 @@ const exclusionRows = rows("1.1", "百忌");
 expect(exclusionRows.length === 22, "deck section 1.1: expected one row per 彭祖百忌 line");
 const lineIndex = (first) => (STEMS.includes(first) ? STEMS.indexOf(first) : 10 + BRANCHES.indexOf(first));
 const faceIndex = Object.fromEntries(FACES.map((f, i) => [f, i]));
-const skipItems = Array.from({ length: 22 }, () => ({ lo: 0n, hi: 0n }));
+const skipRows = Array.from({ length: 22 }, () => []);
 const hideLucky = new Array(22).fill(0);
 const matterSkip = new Array(12).fill(0);
 const matterIndex = Object.fromEntries(matterRows.map((r, i) => [r[0], i]));
@@ -196,10 +248,11 @@ for (const [line, _action, itemRefs, godRefs, matterRefs] of exclusionRows) {
     for (const ref of itemRefs.split("、")) {
         if (ref === "无") continue;
         const m = /^(.+)-宜-(\d+)$/.exec(ref);
-        expect(m && faceIndex[m[1]] !== undefined && Number(m[2]) >= 1 && Number(m[2]) <= 20, `deck section 1.1: bad item reference "${ref}"`);
-        const id = faceIndex[m[1]] * 20 + Number(m[2]) - 1;
-        if (id < 64) skipItems[li].lo |= 1n << BigInt(id);
-        else skipItems[li].hi |= 1n << BigInt(id - 64);
+        const face = m ? faceIndex[m[1]] : undefined;
+        const no = m ? Number(m[2]) : 0;
+        expect(face !== undefined && no >= 1 && no <= yiCount[face],
+            `deck section 1.1: bad item reference "${ref}"` + (face !== undefined ? `: ${m[1]}-宜 holds ${yiCount[face]} items (1..${yiCount[face]})` : ""));
+        skipRows[li].push(yiBase[face] + no - 1);
     }
     for (const ref of godRefs.split("、")) {
         if (ref === "无") continue;
@@ -214,12 +267,26 @@ for (const [line, _action, itemRefs, godRefs, matterRefs] of exclusionRows) {
     }
 }
 
+// One ascending, duplicate-free id list per line, flattened with a start offset per line (the 22
+// line starts, then the total): almanac_line_skips_item() binary-searches its line's range.
+const skipItems = [];
+const skipItemOffsets = [];
+for (const ids of skipRows) {
+    skipItemOffsets.push(skipItems.length);
+    skipItems.push(...[...new Set(ids)].sort((a, b) => a - b));
+}
+skipItemOffsets.push(skipItems.length);
+
 // ---------------------------------------------------------------------------
 // Emit main/almanac_content.c.
 // ---------------------------------------------------------------------------
 const cstr = (s) => JSON.stringify(s);
 const carray = (name, values, type = "char *const") => `static const ${type} ${name}[] = {\n${values.map((v) => `    ${cstr(v)},`).join("\n")}\n};\n`;
-const u64 = (v) => `0x${v.toString(16).padStart(16, "0")}ull`;
+const u16array = (name, values) => {
+    const lines = [];
+    for (let i = 0; i < values.length; i += 16) lines.push(`    ${values.slice(i, i + 16).join(", ")},`);
+    return `static const uint16_t ${name}[] = {\n${lines.join("\n")}\n};\n`;
+};
 
 const contentC = `// Generated by tools/almanac/gen_assets.mjs from tools/almanac/content.txt — DO NOT EDIT.
 #include "almanac_content.h"
@@ -228,6 +295,12 @@ const contentC = `// Generated by tools/almanac/gen_assets.mjs from tools/almana
 
 ${carray("k_yi", yi)}
 ${carray("k_ji", ji)}
+// Face starts and sizes inside k_yi / k_ji: a face's item ids run from its base for count entries,
+// and the faces may hold different counts.
+${u16array("k_yi_base", yiBase)}
+${u16array("k_yi_count", yiCount)}
+${u16array("k_ji_base", jiBase)}
+${u16array("k_ji_count", jiCount)}
 ${carray("k_zhixing_name", ZHIXING)}
 ${carray("k_zhixing_gloss", zhixingRows.map((r) => r[1]))}
 ${carray("k_baiji", baiji)}
@@ -265,17 +338,24 @@ static const almanac_matter_rule_t k_matter_rule[] = {
 ${matterRows.map((r, i) => `    { 0x${godMask(r[1]).toString(16).padStart(3, "0")}, 0x${godMask(r[2]).toString(16).padStart(3, "0")}, 0x${matterSkip[i].toString(16).padStart(6, "0")} },`).join("\n")}
 };
 
-// 宜 items that a 彭祖百忌 line keeps off the same card, as a 120-bit mask in two halves.
-static const almanac_item_mask_t k_skip_items[] = {
-${skipItems.map((m) => `    { ${u64(m.lo)}, ${u64(m.hi)} },`).join("\n")}
-};
-
+// 宜 items that a 彭祖百忌 line keeps off the same card: one ascending id list per line, with the
+// start offset of each of the 22 lines (then the total) so the lookup can binary-search its range.
+${u16array("k_skip_items", skipItems)}
+${u16array("k_skip_item_offsets", skipItemOffsets)}
 static const uint32_t k_hide_lucky[] = {
 ${hideLucky.map((m) => `    0x${m.toString(16).padStart(5, "0")},`).join("\n")}
 };
 
 const char *almanac_item_text(almanac_side_t side, int item) {
     return side == ALMANAC_YI ? k_yi[item] : k_ji[item];
+}
+
+int almanac_item_count(almanac_side_t side, int face) {
+    return side == ALMANAC_YI ? k_yi_count[face] : k_ji_count[face];
+}
+
+int almanac_item_base(almanac_side_t side, int face) {
+    return side == ALMANAC_YI ? k_yi_base[face] : k_ji_base[face];
 }
 
 const char *almanac_zhixing_name(int god) { return k_zhixing_name[god]; }
@@ -317,12 +397,31 @@ void almanac_matter_rule(int matter, uint32_t *lucky, uint32_t *avoid, uint32_t 
 }
 
 bool almanac_line_skips_item(int line, int item) {
-    const almanac_item_mask_t mask = k_skip_items[line];
-    return item < 64 ? (mask.lo >> item) & 1u : (mask.hi >> (item - 64)) & 1u;
+    // Binary search for item in the line's ascending id range.
+    int lo = k_skip_item_offsets[line];
+    int hi = k_skip_item_offsets[line + 1];
+    while (lo < hi) {
+        const int mid = lo + ((hi - lo) / 2);
+        if (k_skip_items[mid] < item) lo = mid + 1;
+        else if (k_skip_items[mid] > item) hi = mid;
+        else return true;
+    }
+    return false;
 }
 
 uint32_t almanac_hidden_lucky_gods(int line) { return k_hide_lucky[line]; }
 `;
+
+if (args.includes("--check")) {
+    // Freshness gate: compare the rebuilt content table with the file on disk (writes nothing).
+    const disk = readFileSync(join(MAIN, "almanac_content.c"), "utf8").replace(/\r\n/g, "\n");
+    if (disk === contentC) {
+        console.log("almanac_content.c is current");
+        process.exit(0);
+    }
+    console.error("almanac_content.c is stale — 运行 node tools/almanac/gen_assets.mjs 重新生成");
+    process.exit(1);
+}
 
 writeFileSync(join(MAIN, "almanac_content.c"), contentC);
 if (args.includes("--content-only")) {

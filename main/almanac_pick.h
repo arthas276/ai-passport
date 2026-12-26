@@ -44,6 +44,15 @@ typedef struct {
 
 void almanac_day_compute(int jdn, almanac_day_t *out);
 
+// ⌊jdn/2⌋ mod count for count >= 1. A face shows one item every other day, and this index advances
+// by one each time the face comes up, so each of its items comes up again every 2 * count days.
+static inline int almanac_rotation_index(int jdn, int count) {
+    int half = jdn / 2;
+    if (jdn < 0 && (jdn % 2) != 0) --half; // C division truncates; make it ⌊jdn/2⌋
+    const int index = half % count;
+    return index < 0 ? index + count : index;
+}
+
 // Writes up to max_out lucky dates for a matter into out_jdn (with the day's 建除 god in out_god)
 // and returns how many were written. A day qualifies when its god is lucky and not avoided for the
 // matter and none of its 彭祖百忌 lines suppresses the matter.

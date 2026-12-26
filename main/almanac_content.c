@@ -24,6 +24,12 @@ static const char *const k_yi[] = {
     "擦机柜玻璃门",
     "戴上防静电手环",
     "试门禁断电释放",
+    "按一下漏水测试",
+    "数一遍空余机位",
+    "抄一遍电表读数",
+    "量线槽余量",
+    "把疏散图贴上门",
+    "把地板盖板盖回",
     "换红灯盘",
     "等阵列重建完再走",
     "固件先升一台",
@@ -44,6 +50,12 @@ static const char *const k_yi[] = {
     "给老机器找接班人",
     "升级前读版本说明",
     "重启前拍照留底",
+    "给固件留回退包",
+    "查一遍保修期",
+    "看一眼硬盘温度",
+    "提前备好回滚脚本",
+    "数一数空硬盘位",
+    "导一份配置备份",
     "测线换水晶头",
     "更新拓扑图",
     "核对地址表",
@@ -64,6 +76,12 @@ static const char *const k_yi[] = {
     "核对网段划分",
     "给无线换个信道",
     "收回离职者的账号",
+    "给配线架编号",
+    "查一遍域名解析",
+    "留一根控制台线",
+    "抄下运营商电话",
+    "核对一遍 VLAN",
+    "导出交换机日志",
     "备份并验证恢复",
     "查证书有效期",
     "清僵尸账号",
@@ -84,6 +102,12 @@ static const char *const k_yi[] = {
     "补离职清单",
     "做一次钓鱼演练",
     "查邮箱转发规则",
+    "查一遍开放端口",
+    "离开先锁屏",
+    "看一遍登录日志",
+    "给文档分个级",
+    "扫一遍公网暴露面",
+    "把备份带出楼",
     "关僵尸工单",
     "盘点资产",
     "催维保续费",
@@ -104,6 +128,12 @@ static const char *const k_yi[] = {
     "先问清再动手",
     "口头需求补成单",
     "写交接文档",
+    "把结论回在单里",
+    "下班前写三行日报",
+    "回一句收到",
+    "到点就下班",
+    "问清截止时间",
+    "记下今天的坑",
     "清孤儿镜像",
     "缩闲置的云主机",
     "看一遍账单",
@@ -124,6 +154,12 @@ static const char *const k_yi[] = {
     "设存储生命周期",
     "扫一遍镜像漏洞",
     "给虚机改个正经名",
+    "补全资源标签",
+    "把镜像版本钉死",
+    "算一算预留折扣",
+    "给扩缩容定上限",
+    "核对一遍配额",
+    "试一遍跨区切换",
 };
 
 static const char *const k_ji[] = {
@@ -147,6 +183,12 @@ static const char *const k_ji[] = {
     "关掉漏水报警",
     "忘关机房门",
     "用湿拖把拖机房",
+    "把门禁卡借出去",
+    "在机房给手机充电",
+    "新旧电池混着用",
+    "堵住消防通道",
+    "从机柜私接插排",
+    "开一块地板就走",
     "动来历不明的机器",
     "拔电试试",
     "下班前重启",
@@ -167,6 +209,12 @@ static const char *const k_ji[] = {
     "升完不验收",
     "老机器没备件",
     "把管理口当业务口",
+    "拆备件去救急",
+    "升级窗口不留回退",
+    "日志只留三天",
+    "风扇坏了先凑合",
+    "备件柜里是空盒",
+    "带电插内存",
     "白天动核心",
     "改 DNS",
     "插来历不明的线",
@@ -187,6 +235,12 @@ static const char *const k_ji[] = {
     "网线横穿过道",
     "全网一个密码",
     "拿手机热点撑全场",
+    "光纤弯成直角",
+    "把交换机叠在桌上",
+    "私接无线路由",
+    "改完不更新拓扑图",
+    "扎带勒紧网线",
+    "无线密码写在门上",
     "删库，哪个都不行",
     "把密钥写进代码",
     "更新不带条件",
@@ -207,6 +261,12 @@ static const char *const k_ji[] = {
     "数据库对公网开",
     "临时账号用成正式",
     "把验证码转给别人",
+    "备份和密码放一起",
+    "日志里记明文密码",
+    "捡到的U盘直接插",
+    "管理员名单靠记忆",
+    "生产库当测试库",
+    "装软件先关杀毒",
     "接下班前的需求",
     "说我看看啊",
     "信就改一行",
@@ -227,6 +287,12 @@ static const char *const k_ji[] = {
     "让实习生背锅",
     "替销售答应交期",
     "工单放着刷手机",
+    "张口就说很简单",
+    "会上不说会后说",
+    "一个工单五件事",
+    "把新人晾在一边",
+    "催单不带工单号",
+    "承诺之前不算工时",
     "按量付费不设告警",
     "生产集群里敲删除",
     "把对象存储当网盘",
@@ -247,6 +313,30 @@ static const char *const k_ji[] = {
     "日志放最贵的存储",
     "迁云不留退路",
     "抢占实例当生产",
+    "安全组开给全网",
+    "快照当备份",
+    "关键业务单点跑",
+    "忘了关自动续费",
+    "一慢就扩容",
+    "依赖不锁版本",
+};
+
+// Face starts and sizes inside k_yi / k_ji: a face's item ids run from its base for count entries,
+// and the faces may hold different counts.
+static const uint16_t k_yi_base[] = {
+    0, 26, 52, 78, 104, 130,
+};
+
+static const uint16_t k_yi_count[] = {
+    26, 26, 26, 26, 26, 26,
+};
+
+static const uint16_t k_ji_base[] = {
+    0, 26, 52, 78, 104, 130,
+};
+
+static const uint16_t k_ji_count[] = {
+    26, 26, 26, 26, 26, 26,
 };
 
 static const char *const k_zhixing_name[] = {
@@ -758,30 +848,17 @@ static const almanac_matter_rule_t k_matter_rule[] = {
     { 0x204, 0x040, 0x000000 },
 };
 
-// 宜 items that a 彭祖百忌 line keeps off the same card, as a 120-bit mask in two halves.
-static const almanac_item_mask_t k_skip_items[] = {
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x0000004000400000ull, 0x0000000000000000ull },
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x0000000000400000ull, 0x0000000000000000ull },
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x002041080001000cull, 0x0000000000000000ull },
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x0000008040000000ull, 0x0000000000200000ull },
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x0000001000000001ull, 0x0000000000000000ull },
-    { 0x0020010000000004ull, 0x0000000000000000ull },
-    { 0x8000000000000000ull, 0x0000000000001000ull },
-    { 0x0000000000000000ull, 0x000000000c000000ull },
-    { 0x0000000000080000ull, 0x0000000000000000ull },
-    { 0x0000100000000000ull, 0x0000000000000000ull },
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x0000000000000000ull, 0x0000000000000000ull },
-    { 0x0000000000000000ull, 0x0000000000000080ull },
+// 宜 items that a 彭祖百忌 line keeps off the same card: one ascending id list per line, with the
+// start offset of each of the 22 lines (then the total) so the lookup can binary-search its range.
+static const uint16_t k_skip_items[] = {
+    28, 44, 46, 49, 28, 46, 153, 2, 3, 16, 23, 41, 52, 58, 65, 72,
+    74, 36, 45, 109, 0, 42, 2, 52, 65, 81, 94, 114, 115, 125, 19, 56,
+    49, 89,
+};
+
+static const uint16_t k_skip_item_offsets[] = {
+    0, 0, 4, 4, 6, 6, 7, 7, 17, 17, 17, 20, 20, 22, 25, 27,
+    30, 31, 32, 32, 33, 33, 34,
 };
 
 static const uint32_t k_hide_lucky[] = {
@@ -811,6 +888,14 @@ static const uint32_t k_hide_lucky[] = {
 
 const char *almanac_item_text(almanac_side_t side, int item) {
     return side == ALMANAC_YI ? k_yi[item] : k_ji[item];
+}
+
+int almanac_item_count(almanac_side_t side, int face) {
+    return side == ALMANAC_YI ? k_yi_count[face] : k_ji_count[face];
+}
+
+int almanac_item_base(almanac_side_t side, int face) {
+    return side == ALMANAC_YI ? k_yi_base[face] : k_ji_base[face];
 }
 
 const char *almanac_zhixing_name(int god) { return k_zhixing_name[god]; }
@@ -852,8 +937,16 @@ void almanac_matter_rule(int matter, uint32_t *lucky, uint32_t *avoid, uint32_t 
 }
 
 bool almanac_line_skips_item(int line, int item) {
-    const almanac_item_mask_t mask = k_skip_items[line];
-    return item < 64 ? (mask.lo >> item) & 1u : (mask.hi >> (item - 64)) & 1u;
+    // Binary search for item in the line's ascending id range.
+    int lo = k_skip_item_offsets[line];
+    int hi = k_skip_item_offsets[line + 1];
+    while (lo < hi) {
+        const int mid = lo + ((hi - lo) / 2);
+        if (k_skip_items[mid] < item) lo = mid + 1;
+        else if (k_skip_items[mid] > item) hi = mid;
+        else return true;
+    }
+    return false;
 }
 
 uint32_t almanac_hidden_lucky_gods(int line) { return k_hide_lucky[line]; }

@@ -154,6 +154,10 @@ run_static_checks() {
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_archive_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_install_passport_skills.py
+    # Generator self-test: covers "up to date -> 0", the stale-table gate and the
+    # duplicate-entry gate on a throwaway copy, and prints the generator's last
+    # line ("almanac_content.c is current") when fresh; SKIPPED without node.
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_almanac_gen_assets.py
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_almanac_cal.c main/almanac_cal.c main/almanac_tables.c \
         -o "${test_dir}/test_almanac_cal"

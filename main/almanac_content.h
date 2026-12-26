@@ -10,16 +10,22 @@
 #include <stdint.h>
 
 #define ALMANAC_FACE_COUNT 6
-#define ALMANAC_ITEMS_PER_FACE 20
-#define ALMANAC_ITEM_COUNT (ALMANAC_FACE_COUNT * ALMANAC_ITEMS_PER_FACE)
+// Side totals over both item lists, maintained by hand to match the copy deck (gen_assets.mjs
+// refuses to build a deck these macros do not know about).
+#define ALMANAC_YI_COUNT 156
+#define ALMANAC_JI_COUNT 156
 
 // Faces, in copy-deck order.
 enum { ALMANAC_FACE_ROOM = 0, ALMANAC_FACE_SERVER, ALMANAC_FACE_NETWORK, ALMANAC_FACE_SECURITY, ALMANAC_FACE_PEOPLE, ALMANAC_FACE_CLOUD };
 
 typedef enum { ALMANAC_YI = 0, ALMANAC_JI = 1 } almanac_side_t;
 
-// An item is addressed by face * ALMANAC_ITEMS_PER_FACE + index.
+// An item is addressed by its id in its side's list (k_yi / k_ji). One face's items run from
+// almanac_item_base(side, face) for almanac_item_count(side, face) entries; faces may hold
+// different item counts.
 const char *almanac_item_text(almanac_side_t side, int item);
+int almanac_item_count(almanac_side_t side, int face);
+int almanac_item_base(almanac_side_t side, int face);
 
 // 彭祖百忌 lines: 0..9 by day stem, 10..21 by day branch.
 #define ALMANAC_BAIJI_COUNT 22
@@ -77,13 +83,7 @@ typedef struct {
 } almanac_matter_rule_t;
 void almanac_matter_rule(int matter, uint32_t *lucky, uint32_t *avoid, uint32_t *skip_lines);
 
-// 120-bit mask over 宜 items.
-typedef struct {
-    uint64_t lo;
-    uint64_t hi;
-} almanac_item_mask_t;
-
-// True when the 彭祖百忌 line keeps the 宜 item off the same card.
+// True when the 彭祖百忌 line keeps the 宜 item (an id in the 宜 list) off the same card.
 bool almanac_line_skips_item(int line, int item);
 // 吉神 the line keeps off the same card, as a mask over almanac_god_lucky().
 uint32_t almanac_hidden_lucky_gods(int line);
