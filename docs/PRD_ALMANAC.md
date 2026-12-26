@@ -2,7 +2,7 @@
   <a href="PRD_ALMANAC.zh_CN.md">简体中文</a> · <strong>English</strong>
 </p>
 
-# ALMANAC v1.1 — IT Almanac: Product Requirements
+# ALMANAC v1.2 — IT Almanac: Product Requirements
 
 A pocket almanac for people who run servers, machine rooms and networks. It keeps the traditional
 day sheet — lunar date, solar terms, sexagenary pillars, the twelve day officers, the two taboo
@@ -13,14 +13,21 @@ protocol, port, tool, colour and number, a five-line fortune sheet, and a lucky-
 The device is offline and has no battery-backed clock: the app asks for the date once, keeps it
 across deep sleep, and asks again after a power loss.
 
-## What v1.1 changes
+## What v1.2 changes
 
-- Screens: every content region is an outlined card instead of one dark background. Encouraged,
-  lucky and auspicious items sit on teal-tinted blocks, avoided, unlucky and inauspicious ones on
-  cinnabar-tinted blocks. Each of the two lists is one block with a solid square label.
-- Date: on a device that has never confirmed a date, the wheel opens on the firmware's build day
-  instead of 2026-01-01.
-- Line breaking no longer leaves a single character alone on the last line (the About page).
+- Word bank: 72 new entries, six per face and side, so each list holds 156 items; new entries
+  keep the old numbering and follow the existing ones.
+- Rotation: inside a face the entries now rotate in order. A face moves to its next entry every
+  other day, so every entry returns every 52 days (before, one entry showed on three alternate
+  days in a row, and a face whose count was a multiple of three never reached two thirds of its
+  entries).
+- Keys: fast repeated presses of UP/DOWN no longer skip a step. The shared button driver folds a
+  quick second press into a double click; each key now keeps a press chain (`main/almanac_keys.h`)
+  that replays that press as a click. A long press still does not change the date.
+- Robustness: a day outside the supported range is clamped to its first or last day
+  (1900-01-31, 2100-12-31) by the calendar and by the picks.
+- Freshness: `tools/validate.sh --static` checks that the generated content table matches the
+  copy deck (needs node).
 
 The literal on-screen strings are Chinese; `PRD_ALMANAC.zh_CN.md` is the authority for them and
 for the copy deck they come from. This file describes the behaviour in English.
@@ -62,7 +69,8 @@ is free to move with up and down; a day other than today is tagged as roaming to
 | Up / Down | move the date by a day; move a selection in menu, matter list and date wheel | — |
 | OK | next page; confirm a selection; advance the date wheel | open the menu; leave the menu; cancel an edit |
 
-Nothing else is bound.
+Nothing else is bound. Every press of UP/DOWN is one step, however fast they come; holding UP/DOWN
+does not change the date.
 
 ## Traditional layer
 
@@ -80,9 +88,13 @@ Nothing else is bound.
 
 ## Picks and rules
 
-- The encouraged and avoided lists each draw three items from a 240-item library across six
-  faces: machine room, servers, network, data and security, tickets and people, cloud and
-  virtualisation.
+- The encouraged and avoided lists each draw three items from a 156-item library across six
+  faces (machine room, servers, network, data and security, tickets and people, cloud and
+  virtualisation), 26 items per face and side.
+- Rotation: with d the Julian day number, the k-th encouraged item (k = 0, 1, 2) comes from face
+  (d + 2k) mod 6 and the k-th avoided item from face (d + 1 + 2k) mod 6; inside a face the item is
+  ⌊d/2⌋ mod N with N the face's item count on that side. A face therefore shows one item every
+  other day, in order, and each of its items returns every 2N days; faces may hold different counts.
 - Seeded by the day number, so a day always draws the same items. A mutex table keeps
   contradictory pairs off the same card; a suppressed encouraged item is replaced, not dropped.
 - Fortune categories: servers, network, backup, overtime, leaving on time — one to five stars.
@@ -125,7 +137,7 @@ Nothing else is bound.
   lists is one such block with a 22 px solid square label in night-navy type.
 - `main/almanac_view.c` lays each screen out as a scene — boxes first, then every line with its
   window — and `main/almanac_ui.c` only draws that scene.
-- Two WenKai subsets (16 px and 20 px, 867 glyphs including ASCII) plus a 48 px subset of the
+- Two WenKai subsets (16 px and 20 px, 906 glyphs including ASCII) plus a 48 px subset of the
   twelve officer glyphs. Fonts are generated from the string literals of `main/almanac*.{c,h}`;
   the generator fails when a glyph is missing.
 - Layout is checked from real glyph advances: `tests/test_almanac_view.c` runs every screen's scene
@@ -136,11 +148,13 @@ Nothing else is bound.
 
 | Test | Covers |
 | --- | --- |
-| `tests/test_almanac_cal.c` | 573 golden calendar days, 38 golden hour rows, pillar and officer rules |
-| `tests/test_almanac_pick.c` | draw determinism, mutex table, lucky-date search |
+| `tests/test_almanac_cal.c` | 573 golden calendar days, 38 golden hour rows, pillar and officer rules, range clamping |
+| `tests/test_almanac_pick.c` | draw determinism, the deck's example day, the in-face rotation, the whole mutex table, eight years of days against the rule, lucky-date search |
 | `tests/test_almanac_clock.c` | time conversion, lost-clock window, build-date parsing, setup default |
 | `tests/test_almanac_power.c` | dim and sleep thresholds, backlight levels |
 | `tests/test_almanac_view.c` | every screen's scene stays inside the screen and every line inside its card, every day of 2026–2029 |
+| `tests/test_almanac_keys.c` | the UP/DOWN press chain: repeated presses, long presses, delay bands, random sequences (same reference as BREATHE) |
+| `tests/test_almanac_keys_pins.py` | pins the key statements of `handle_key`, `key_task` and `keys_poll` so the wiring cannot be changed silently |
 
 ## Not planned
 
