@@ -15,7 +15,7 @@ static const slang_cat_info_t CATS[SLANG_CAT_COUNT] = {
     [SLANG_CAT_PHRASE] = {"口头禅", "张口就来的话"},
     [SLANG_CAT_PEOPLE] = {"人群", "这类人叫什么"},
     [SLANG_CAT_WORK] = {"职场", "上班这点事"},
-    [SLANG_CAT_CODE] = {"程序员", "代码、AI与运维"},
+    [SLANG_CAT_CODE] = {"AI", "AI与程序员"},
     [SLANG_CAT_LIFE] = {"生活", "花钱与日常"},
     [SLANG_CAT_SURF] = {"冲浪", "网上那些事"},
     [SLANG_CAT_FANDOM] = {"饭圈", "追星用语"},
@@ -88,6 +88,11 @@ static const slang_entry_t ENTRIES[] = {
     {"意难平", "意难平", "ynp", "放不下", "对结局耿耿于怀，放不下。", SLANG_CAT_EMOTION},
     {"难绷", "难绷", "nb", "快绷不住", "太离谱或太好笑，快绷不住。", SLANG_CAT_EMOTION},
     {"背手负鼠", "背手负鼠", "bsfs", "累到硬撑", "负鼠表情包：累麻了还得站着。", SLANG_CAT_EMOTION},
+    {"夯爆了", "夯爆了", "hbl", "好到极致", "相当于「太棒了」，弹幕里常见。", SLANG_CAT_EMOTION},
+    {"中国人能飞", "中国人能飞", "zgrnf", "太自豪了", "随一段说唱走红，表达赞叹或自豪。", SLANG_CAT_EMOTION},
+    {"大结果", "大结果", "djg", "小事也算赢", "玩梗把准点下班也叫拿到大结果。", SLANG_CAT_EMOTION},
+    {"中式DNA觉醒", "中式DNA觉醒", "zsdnajx", "突然爱上中式", "以前嫌土的中式东西，突然真香。", SLANG_CAT_EMOTION},
+    {"哭哭马", "哭哭马", "kkm", "委屈脸小马", "嘴角缝成下撇的委屈脸马年公仔。", SLANG_CAT_EMOTION},
 
     /* 口头禅 */
     {"来都来了", "来都来了", "ldll", "既来之", "万能理由：都到了，就体验吧。", SLANG_CAT_PHRASE},
@@ -126,6 +131,7 @@ static const slang_entry_t ENTRIES[] = {
     {"我的身材很曼妙", "我的身材很曼妙", "wdschmm", "万能答复", "不想答的问题，就用这句挡回去。", SLANG_CAT_PHRASE},
     {"不讲不讲", "不讲不讲", "bjbj", "不想多说", "万能挡话：问什么都是不讲不讲。", SLANG_CAT_PHRASE},
     {"助我破鼎", "助我破鼎", "zwpd", "给自己打气", "借哪吒的台词，给自己鼓一把劲。", SLANG_CAT_PHRASE},
+    {"友好型", "××友好型", "yhx", "专门替你着想", "接在名词后，表示对某类人贴心。", SLANG_CAT_PHRASE},
 
     /* 人群 */
     {"显眼包", "显眼包", "xyb", "出风头", "存在感过强，但讨人喜欢。", SLANG_CAT_PEOPLE},
@@ -180,8 +186,10 @@ static const slang_entry_t ENTRIES[] = {
     {"底层逻辑", "底层逻辑", "dclj", "根本原因", "黑话：说穿了就是基本道理。", SLANG_CAT_WORK},
     {"青梅牛马", "职场发小", "qmnm", "职场竹马", "第一份工作里一起当牛马的同事。", SLANG_CAT_WORK},
     {"精神离职", "精神离职", "jslz", "人在心不在", "人在工位，心已经下班了。", SLANG_CAT_WORK},
+    {"一人公司", "一人公司", "yrgs", "一个人加AI", "靠AI和自动化工具，一人开公司。", SLANG_CAT_WORK},
+    {"卡急马", "卡急马", "kjm", "到点就想跑", "卡点下班又怕加班的打工人。", SLANG_CAT_WORK},
 
-    /* 程序员 */
+    /* AI */
     {"删库跑路", "删库跑路", "skpl", "报复性删数据", "干不下去了，删掉数据库走人。", SLANG_CAT_CODE},
     {"祖传代码", "祖传代码", "zcdm", "没人敢动", "很老又没人看懂，谁也不敢改。", SLANG_CAT_CODE},
     {"屎山", "屎山", "ss", "难维护的代码", "越堆越乱的一坨烂代码。", SLANG_CAT_CODE},
@@ -193,6 +201,9 @@ static const slang_entry_t ENTRIES[] = {
     {"降智", "降智", "jz", "变笨了", "说模型或人突然不如从前聪明。", SLANG_CAT_CODE},
     {"幻觉", "幻觉", "hj", "一本正经胡说", "AI编得像真的，其实全是假的。", SLANG_CAT_CODE},
     {"养龙虾", "调教AI智能体", "ylx", "养龙虾", "部署调教开源AI智能体的戏称。", SLANG_CAT_CODE},
+    {"手搓", "手搓", "ss", "自己动手做", "能一键生成，偏要一步步自己做。", SLANG_CAT_CODE},
+    {"数字员工", "数字员工", "szyg", "AI同事", "接替人整理资料、做报表的软件。", SLANG_CAT_CODE},
+    {"词元", "词元", "cy", "AI计量单位", "大模型处理文字的最小单位。", SLANG_CAT_CODE},
 
     /* 生活 */
     {"搭子", "搭子", "dz", "临时同伴", "为某件事结伴，不谈深交。", SLANG_CAT_LIFE},
@@ -216,6 +227,7 @@ static const slang_entry_t ENTRIES[] = {
     {"避雷", "避雷", "bl", "千万别碰", "提醒别人：这个地方有坑。", SLANG_CAT_LIFE},
     {"村咖", "村里的咖啡馆", "ck", "村里的咖啡馆", "开在乡村里的小咖啡馆。", SLANG_CAT_LIFE},
     {"素颜巴黎", "素颜巴黎", "sybl", "没滤镜的真实", "无滤镜的真实，多指旅行照。", SLANG_CAT_LIFE},
+    {"不烧心", "不烧心", "bsx", "靠谱不踩雷", "形容一次体验让人放心、省心。", SLANG_CAT_LIFE},
 
     /* 冲浪 */
     {"抽象", "抽象", "cx", "抽象", "怪、乱，但又有点好笑。", SLANG_CAT_SURF},
@@ -272,6 +284,10 @@ static const slang_entry_t ENTRIES[] = {
     {"欧皇", "欧皇", "oh", "运气极好", "抽卡总能抽中，运气好到离谱。", SLANG_CAT_SURF},
     {"非酋", "非酋", "fq", "运气极差", "抽卡总不中，跟欧皇相反。", SLANG_CAT_SURF},
     {"赛博对账", "赛博对账", "sbdz", "互晒生活账", "中美网友互晒账本，比生活成本。", SLANG_CAT_SURF},
+    {"China+", "China+", "china", "老外聊中国", "海外China打头的话题。", SLANG_CAT_SURF},
+    {"新大众文艺", "新大众文艺", "xdzwy", "人人都能创作", "普通人上网创作并分享的作品。", SLANG_CAT_SURF},
+    {"短剧", "短剧", "dj", "几分钟一集", "单集很短、上网就能看的影视剧。", SLANG_CAT_SURF},
+    {"雪山救狐狸", "雪山救狐狸", "xsjhl", "AI武侠短剧", "一部AI生成的邵氏风武侠短片。", SLANG_CAT_SURF},
 
     /* 饭圈 */
     {"入坑", "入坑", "rk", "入坑", "开始认真喜欢一件事。", SLANG_CAT_FANDOM},

@@ -191,6 +191,12 @@ def main():
         lines = wrap_like_firmware(gloss, k["SLANG_GLOSS_W"], firmware.text)
         if len(lines) > 2:
             fail("gloss needs more than two lines: %s" % gloss)
+        if len(lines) == 2:
+            # a break between two ASCII alphanumerics splits a word (the China+
+            # gloss once broke inside "China"): the firmware wraps on width only,
+            # but the deck must not hand it a line pair that reads broken
+            if re.match(r"[A-Za-z0-9]\Z", lines[0][-1]) and re.match(r"[A-Za-z0-9]\Z", lines[1][0]):
+                fail("gloss breaks between two ASCII alphanumerics (%s|%s): %s" % (lines[0][-1], lines[1][0], gloss))
         for line in lines:
             if shown(line, 16, "gloss line") > k["SLANG_GLOSS_W"]:
                 fail("gloss line too wide: %s" % line)
@@ -203,9 +209,9 @@ def main():
             fail("%s is wider than the lower footer row" % key)
     if shown("100%", 16, "battery") > k["SLANG_BATTERY_INK_W"]:
         fail("the battery readout is wider than its ink budget")
-    position = shown("275/275", 16, "position")
+    position = shown("291/291", 16, "position")
     for head in [ui["SLANG_T_APP"], "W"] + list(names.values()):
-        if shown(head + sep + "275/275", 16, "top bar") > k["SLANG_TOP_LEFT_W"]:
+        if shown(head + sep + "291/291", 16, "top bar") > k["SLANG_TOP_LEFT_W"]:
             fail("top bar text too wide: %s" % head)
         if shown(head + sep + "999" + ui["SLANG_T_UNIT"], 16, "top bar") > k["SLANG_TOP_LEFT_W"]:
             fail("top bar text too wide on a picker page: %s" % head)

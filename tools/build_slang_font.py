@@ -37,7 +37,7 @@ if not os.environ.get("SLANG_FONT_FILE"):
 FONT_FILE = Path(os.environ["SLANG_FONT_FILE"])
 FACE_INDEX = int(os.environ.get("SLANG_FONT_FACE", "0"))
 SOURCES = [ROOT / "main" / "slang_core.c", ROOT / "main" / "slang_nav.c", ROOT / "main" / "slang_ui_text.h", ROOT / "main" / "slang_app.c", ROOT / "main" / "main.c"]
-MARKS = "·↑↓、，。：；！？（）「」《》【】"
+MARKS = "·×↑↓、，。：；！？（）「」《》【】"
 EXTRA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 %/:-·"
 
 
@@ -81,7 +81,7 @@ def c_array(name: str, data: bytes, width: int = 16) -> str:
     return f"static LV_ATTRIBUTE_LARGE_CONST const uint8_t {name}[{len(data)}] = {{\n{body}\n}};"
 
 
-def emit(size: int, symbols: str, output: Path) -> dict[str, int]:
+def build(size: int, symbols: str, name: str) -> tuple[dict[str, int], str, str]:
     face = freetype.Face(str(FONT_FILE), FACE_INDEX)
     face.set_char_size(size * 64)
     slot = face.glyph
@@ -128,7 +128,7 @@ def emit(size: int, symbols: str, output: Path) -> dict[str, int]:
         if index and char != " " and not packed and ord(char) > 127:
             raise SystemExit(f"empty CJK glyph U+{ord(char):04X}")
 
-    symbol = output.stem
+    symbol = name
     # Keep ASCII as one dense range. Everything else shares a single sparse map,
     # which is what LVGL expects for a few hundred unrelated CJK code points.
     ascii_end = 0
@@ -151,15 +151,15 @@ def emit(size: int, symbols: str, output: Path) -> dict[str, int]:
             )
         else:
             offsets = [ord(symbols[begin + offset]) - first for offset in range(length)]
-            name = f"unicode_list_{glyph_start}"
+            list_name = f"unicode_list_{glyph_start}"
             unicode_rows.append(
-                "static const uint16_t %s[] = {%s};" % (name, ", ".join(str(item) for item in offsets))
+                "static const uint16_t %s[] = {%s};" % (list_name, ", ".join(str(item) for item in offsets))
             )
             cmap_rows.append(
                 "    {.range_start = 0x%04X, .range_length = %d, .glyph_id_start = %d,"
                 " .unicode_list = %s, .glyph_id_ofs_list = NULL, .list_length = %d,"
                 " .type = LV_FONT_FMT_TXT_CMAP_SPARSE_TINY},"
-                % (first, ord(symbols[end]) - first + 1, glyph_start, name, length)
+                % (first, ord(symbols[end]) - first + 1, glyph_start, list_name, length)
             )
         glyph_start += length
 
@@ -221,9 +221,8 @@ const lv_font_t {symbol} = {{
         face.load_char(char, freetype.FT_LOAD_RENDER | freetype.FT_LOAD_TARGET_NORMAL)
         advances[char] = max(1, int(round(slot.advance.x / 64)))
 
-    output.write_text(text, encoding="utf-8")
-    print(f"{output.name}: {len(symbols)} glyphs, {len(bitmap)} bitmap bytes, line_height={line_height} base_line={base_line}")
-    return advances
+    summary = f"{name}.c: {len(symbols)} glyphs, {len(bitmap)} bitmap bytes, line_height={line_height} base_line={base_line}"
+    return advances, text, summary
 
 
 def emit_metrics(adv16: dict[str, int], adv20: dict[str, int]) -> None:
@@ -264,11 +263,42 @@ static const uint16_t SLANG_ADV_MARKS_20[] = {{
     print(f"slang_font_metrics.h: {len(printable)} ASCII + {len(MARKS)} marks")
 
 
+def check_non_em_glyphs(adv16: dict[str, int], adv20: dict[str, int]) -> None:
+    """Fail while generating when a non-ASCII, non-MARKS glyph is not exactly
+    one em wide in either subset.
+
+    The firmware's slang_view_char_w() sizes every code point outside the
+    ASCII and MARKS tables at exactly one em, so such a glyph makes the
+    firmware's width estimate disagree with the real font (this is how ××友好型
+    slipped through: × advances ~10 px, not 16). MARKS entries are exempt
+    because their real advances land in the generated metrics tables."""
+    offenders: list[str] = []
+    for char in sorted(adv16):
+        if ord(char) <= 127 or char in MARKS:
+            continue
+        if adv16[char] != 16 or adv20[char] != 20:
+            offenders.append("U+%04X %s (16px %dpx, 20px %dpx)" % (ord(char), char, adv16[char], adv20[char]))
+    if offenders:
+        raise SystemExit(
+            "non-em advances outside MARKS: " + "; ".join(offenders)
+            + " - the firmware assumes one em for every code point not in MARKS; "
+              "add them to MARKS in tools/build_slang_font.py so slang_font_metrics.h "
+              "carries their real advances"
+        )
+
+
 def main() -> int:
     symbols = collect_symbols()
+    adv16, text16, summary16 = build(16, symbols, "slang_font_16")
+    adv20, text20, summary20 = build(20, symbols, "slang_font_20")
+    # the em-width guard runs before anything is written: a failing check must
+    # leave the previous fonts, symbol list and metrics header all in place
+    check_non_em_glyphs(adv16, adv20)
     (ROOT / "tools" / "slang_symbols.txt").write_text(symbols + "\n", encoding="utf-8")
-    adv16 = emit(16, symbols, ROOT / "main" / "slang_font_16.c")
-    adv20 = emit(20, symbols, ROOT / "main" / "slang_font_20.c")
+    (ROOT / "main" / "slang_font_16.c").write_text(text16, encoding="utf-8")
+    print(summary16)
+    (ROOT / "main" / "slang_font_20.c").write_text(text20, encoding="utf-8")
+    print(summary20)
     emit_metrics(adv16, adv20)
     return 0
 

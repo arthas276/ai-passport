@@ -15,7 +15,7 @@ static void expect(int condition, const char *message) {
 }
 
 static void test_catalog(void) {
-    expect(slang_count() == 275u, "curated catalog size");
+    expect(slang_count() == 291u, "curated catalog size");
     expect(slang_count() <= SLANG_MATCH_MAX, "the catalog fits one match list");
     for (uint16_t i = 0; i < slang_count(); ++i) {
         const slang_entry_t *entry = slang_at(i);

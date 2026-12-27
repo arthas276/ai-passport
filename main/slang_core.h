@@ -11,7 +11,8 @@
 /* 词条卡一次装下的最大条数。词库总条数不得超过它，主机测试断言。 */
 #define SLANG_MATCH_MAX 320u
 
-/* 分类。条目表按这个顺序成段，枚举顺序即上屏顺序。 */
+/* 分类。条目表按这个顺序成段，枚举顺序即上屏顺序。
+ * SLANG_CAT_CODE 现在叫「AI」，收 AI 时代的词和程序员老梗。 */
 typedef enum {
     SLANG_CAT_EMOTION = 0,
     SLANG_CAT_PHRASE,

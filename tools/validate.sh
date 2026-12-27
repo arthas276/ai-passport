@@ -99,6 +99,7 @@ run_static_checks() {
             tests/test_key_guard.c -o "${test_dir}/test_key_guard"
         "${test_dir}/test_key_guard"
     fi
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_slang_gen_catalog.py
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_slang_core.c main/slang_core.c \
         -o "${test_dir}/test_slang_core"

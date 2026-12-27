@@ -45,7 +45,7 @@ static void test_widths(void) {
     expect(W16("") == 0u && W16(NULL) == 0u, "empty strings have no width");
     expect(slang_view_char_w(0x4E2Du, SLANG_EM_16) == SLANG_EM_16 && slang_view_char_w(0x4E2Du, SLANG_EM_20) == SLANG_EM_20,
            "a CJK character advances one em");
-    const char *mixed = "梗词典 · 275/275";
+    const char *mixed = "梗词典 · 291/291";
     uint16_t sum = 0u;
     size_t at = 0u;
     while (mixed[at]) {
@@ -63,7 +63,7 @@ static void test_widths(void) {
         at += step;
     }
     expect(W16(mixed) == sum, "text width is the sum of its code point widths");
-    expect(W16("275/275") == 66u, "the page position is 66px wide in this font");
+    expect(W16("291/291") == 66u, "the page position is 66px wide in this font");
     expect(slang_view_char_w('0', SLANG_EM_16) == slang_view_char_w('9', SLANG_EM_16), "digits share one width");
     expect(W16("·") < SLANG_EM_16, "the middle dot is narrower than a CJK character");
 }
@@ -132,7 +132,7 @@ static void test_every_entry_fits(void) {
 
 static void test_ui_text_fits(void) {
     const uint16_t sep = W16(SLANG_T_SEPARATOR);
-    const uint16_t position = W16("275/275");
+    const uint16_t position = W16("291/291");
     expect(W16(SLANG_T_HINT_BROWSE) <= SLANG_HINT1_W, "the browse hint fits the upper footer row");
     expect(W16(SLANG_T_PICK_LETTER) <= SLANG_HINT1_W && W16(SLANG_T_PICK_CATEGORY) <= SLANG_HINT1_W, "the picker hints fit the upper footer row");
     expect(W16(SLANG_T_HINT_LETTER) <= SLANG_HINT2_W && W16(SLANG_T_HINT_CATEGORY) <= SLANG_HINT2_W &&
