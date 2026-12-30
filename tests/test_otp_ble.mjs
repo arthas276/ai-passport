@@ -59,6 +59,11 @@
 //     by ~1 s, and cancelling the port chooser is not a failure
 //   - busy guard: a second command while one is in flight is never written;
 //     a disconnect resets state and disables copy until a fresh export
+//   - link banners (v1.8 review item): OK LINK CLOSE clears readiness and
+//     disables the action buttons on either transport without tearing the
+//     transport down; OK LINK OPEN only logs on bluetooth (readiness comes
+//     from the subscription) and re-arms the serial link while the port
+//     stays open
 //   - structure: the page source contains no confirm( / alert( /
 //     innerHTML anywhere, the hint bar carries the ms-settings link and the
 //     go button, and the serial button sits before the bluetooth button
@@ -980,6 +985,93 @@ await test("serial teardown: active disconnect drops RTS then DTR then closes; p
   eq("cancel not counted", h3.run("connFails"), 0);
   eq("port never opened on a cancel", h3.serialBaud(), null);
   eq("state stays 未连接 after a cancel", h3.el("state").textContent, "未连接");
+});
+
+// ---------- link banners: OK LINK OPEN / OK LINK CLOSE (v1.8 review item) ----------
+// The firmware announces the online page on both transports: OPEN when
+// link_task starts, CLOSE when the device leaves the page. CLOSE must clear
+// readiness and disable the action buttons on either transport without
+// tearing the transport down; OPEN only logs on bluetooth (readiness there
+// comes from the subscription) and re-arms the serial link while the port
+// stays open (serial opened first / device page re-entered).
+
+await test("link banners on bluetooth: CLOSE disables actions without tearing the link down, OPEN only logs (readiness comes from the subscription)", async () => {
+  const h = makeHarness();
+  await h.connect();
+  eq("ready after the subscription", h.run("linkReady"), true);
+  ok("action buttons enabled", ["btn-time", "btn-list", "btn-export", "btn-add"].every(id => !h.el(id).disabled));
+
+  // banner for entering the online page: logged, nothing else changes
+  h.inject("OK LINK OPEN\n");
+  await h.drain();
+  ok("OPEN logged as entering the online page",
+     h.logText().some(s => s.includes("设备已进入联机页")));
+  eq("OPEN on bluetooth keeps the subscription-based readiness", h.run("linkReady"), true);
+  ok("buttons still enabled after OPEN",
+     ["btn-time", "btn-list", "btn-export", "btn-add"].every(id => !h.el(id).disabled));
+
+  // the device leaves the online page: readiness gone, buttons off, transport intact
+  h.inject("OK LINK CLOSE\n");
+  await h.drain();
+  ok("CLOSE logged as leaving the online page",
+     h.logText().some(s => s.includes("设备已离开联机页")));
+  eq("CLOSE clears readiness", h.run("linkReady"), false);
+  ok("action buttons disabled after CLOSE",
+     ["btn-time", "btn-list", "btn-export", "btn-add"].every(id => h.el(id).disabled));
+  eq("CLOSE leaves the bluetooth transport alone", h.run("device") !== null, true);
+  h.call('$("btn-list").onclick()');   // send() refuses while not ready
+  await h.drain();
+  eq("no command written after CLOSE", JSON.stringify(h.written()), JSON.stringify([]));
+
+  // the device re-enters the online page: on bluetooth the banner must NOT re-arm
+  h.inject("OK LINK OPEN\n");
+  await h.drain();
+  eq("OPEN logged again on re-entry",
+     h.logText().filter(s => s.includes("设备已进入联机页")).length, 2);
+  eq("bluetooth readiness is never restored by the banner", h.run("linkReady"), false);
+  ok("buttons stay disabled until a fresh subscription",
+     ["btn-time", "btn-list", "btn-export", "btn-add"].every(id => h.el(id).disabled));
+});
+
+await test("link banners on the serial link: CLOSE disables actions with the port kept open, OPEN re-arms it without reopening", async () => {
+  const h = makeHarness();
+  await h.connectSerial();
+  eq("serial link ready right after open", h.run("linkReady"), true);
+
+  // banner when the device page was already open before the port opened: log only
+  h.serialPush("OK LINK OPEN\n");
+  await h.drain();
+  ok("OPEN logged as entering the online page",
+     h.logText().some(s => s.includes("设备已进入联机页")));
+  eq("OPEN with a ready link changes nothing", h.run("linkReady"), true);
+
+  // the device leaves the online page: buttons off, serial port stays open
+  h.serialPush("OK LINK CLOSE\n");
+  await h.drain();
+  ok("CLOSE logged as leaving the online page",
+     h.logText().some(s => s.includes("设备已离开联机页")));
+  eq("CLOSE clears readiness on the serial link too", h.run("linkReady"), false);
+  ok("action buttons disabled after CLOSE",
+     ["btn-time", "btn-list", "btn-export", "btn-add"].every(id => h.el(id).disabled));
+  eq("port kept open after CLOSE", h.serialClosed(), false);
+  eq("serial button still shows 断开数据线", h.el("btn-serial").textContent, "断开数据线");
+  h.call('$("btn-list").onclick()');   // send() refuses while not ready
+  await h.drain();
+  eq("no command written after CLOSE", JSON.stringify(h.serialWrites()), JSON.stringify([]));
+
+  // the device re-enters the online page: the banner re-arms the serial link
+  h.serialPush("OK LINK OPEN\n");
+  await h.drain();
+  eq("re-entry re-arms the serial link", h.run("linkReady"), true);
+  ok("action buttons enabled again",
+     ["btn-time", "btn-list", "btn-export", "btn-add"].every(id => !h.el(id).disabled));
+  h.call('$("btn-list").onclick()');
+  await h.drain();
+  eq("the re-armed link sends commands again",
+     JSON.stringify(h.serialWrites()), JSON.stringify(["LIST\n"]));
+  h.serialPush("OK LIST 0\n");
+  await h.drain();
+  ok("LIST answered after re-entry", h.logText().some(s => s.includes("← OK LIST 0")));
 });
 
 // ---------- busy guard and disconnect reset ----------

@@ -202,6 +202,27 @@ function checkExport(rows, reported) {
 }
 
 function handleLine(line) {
+  /* v1.8 固件进入/离开「电脑联机」页时各发一条横幅（link_write 同时走
+   * 数据线与蓝牙两条通道；蓝牙侧未加密的链路收不到，与「订阅先行」的
+   * 就绪口径一致）。CLOSE＝设备已离开联机页：链路不再收发指令，立即
+   * 回到未就绪并禁用操作按钮；数据线串口保持打开，设备重新进入联机页
+   * 时会再收到 OPEN，无需重开串口。OPEN＝设备已进入联机页：记一行日志；
+   * 数据线上若尚未就绪（串口先开、设备后进联机页，或离开后重进）就在
+   * 横幅到达时恢复就绪；蓝牙的就绪只由订阅建立，横幅只记录不复位。 */
+  if (line === "OK LINK OPEN") {
+    if (serialWriter && !linkReady) {
+      linkReady = true;
+      setButtons();
+    }
+    log("设备已进入联机页");
+    return;
+  }
+  if (line === "OK LINK CLOSE") {
+    linkReady = false;
+    setButtons();
+    log("设备已离开联机页", 1);
+    return;
+  }
   if (/^OK EXPORT \d+$/.test(line)) {
     const reported = Number(line.slice("OK EXPORT ".length));
     const problem = checkExport(exportRows, reported);

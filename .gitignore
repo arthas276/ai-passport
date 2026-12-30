@@ -11,3 +11,8 @@ managed_components/
 /.agents/skills/passport-build
 /.agents/skills/passport-device-test
 /.agents/skills/passport-debug
+
+# Python bytecode caches; the tracked tools/__pycache__/otp_tool.cpython-313.pyc
+# stays tracked, this only keeps new local caches out.
+__pycache__/
+*.pyc

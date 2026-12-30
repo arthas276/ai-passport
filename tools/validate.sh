@@ -179,6 +179,12 @@ run_static_checks() {
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_archive_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_install_passport_skills.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_otp_tool.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_otp_ble_pins.py
+    if command -v node >/dev/null 2>&1; then
+        node tests/test_otp_ble.mjs
+    else
+        echo "otp_ble.mjs: SKIPPED (node not installed; web behaviour tests not run)"
+    fi
     rm -rf "${test_dir}"
     echo "Host tests: PASS"
     if [[ "${demo_present}" != 1 ]]; then
