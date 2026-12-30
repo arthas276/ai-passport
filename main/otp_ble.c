@@ -14,6 +14,8 @@
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
+#include "host/ble_sm.h"
+#include "host/ble_store.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -48,7 +50,6 @@ static bool s_initialized;
 static volatile bool s_start_requested;
 static volatile bool s_stopping;
 static volatile int s_conn_handle = -1;
-static volatile bool s_pair_pending;
 static uint16_t s_tx_handle;
 static char s_rx_line[OTP_LINK_LINE_MAX];
 static size_t s_rx_fill;
@@ -81,22 +82,36 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             return 0;
         }
         s_conn_handle = event->connect.conn_handle;
-        /* 安全协商改按需:不在连接时主动 initiate(Windows/Chrome 栈会直接断链),
-         * 由首次写入触发 rx_access 的 INSUFFICIENT_ENC 应答,中心端再发起配对。 */
+        /* 配对由中心端发起:TX 带加密标志、rx_access 拒绝未加密写入,系统在被拒
+         * 后自己补配对/加密,设备不主动发起(设备主动发起的配对请求会被 Windows
+         * 拒绝并弹出失败的配对向导)。配过对的对端重连时直接用保存的密钥加密。 */
         return 0;
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "disconnect handle=%d reason=%d", event->disconnect.conn.conn_handle,
                  event->disconnect.reason);
         s_conn_handle = -1;
-        s_pair_pending = false;
         if (s_start_requested && !s_stopping) (void)advertise();
         return 0;
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        /* 对端带着旧 bond 再次配对(典型:设备刷机或清存储后主机还留着旧密钥):
+         * 删掉旧 bond 接受新配对,避免配对卡死或被无限拒绝。 */
+        struct ble_gap_conn_desc desc;
+        int rc = ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc);
+        if (rc == 0) rc = ble_store_util_delete_peer(&desc.peer_id_addr);
+        ESP_LOGI(TAG, "repeat pairing, old bond delete rc=%d", rc);
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
+    case BLE_GAP_EVENT_PARING_COMPLETE: /* 枚举名如此(NimBLE 历史拼写,少一个 I) */
+        ESP_LOGI(TAG, "pairing complete status=%d", event->pairing_complete.status);
+        return 0;
     case BLE_GAP_EVENT_SUBSCRIBE:
-        ESP_LOGI(TAG, "subscribe cur=%d val=%d", event->subscribe.cur_notify,
-                 event->subscribe.cur_indicate);
-        /* Windows 本地拒绝未配对写入且不会自动补配对（写入根本到不了设备），
-         * 订阅成功即代表页面即将发指令，此刻主动升级安全等级 */
-        if (event->subscribe.cur_notify) s_pair_pending = true;
+        /* TX 带 NOTIFY_INDICATE_ENC:未加密的订阅在协议栈权限检查处就被拒、到
+         * 不了本回调,事件到达即代表链路已加密。reason:1=对端写订阅描述符,
+         * 2=断开时对每个已订阅句柄补报一次,3=已配对对端重连加密后协议栈自动
+         * 恢复它保存过的订阅。只留日志,设备不再据此发起配对。 */
+        ESP_LOGI(TAG, "subscribe handle=%d reason=%d cur_notify=%d",
+                 event->subscribe.attr_handle, event->subscribe.reason,
+                 event->subscribe.cur_notify);
         return 0;
     case BLE_GAP_EVENT_MTU:
         ESP_LOGI(TAG, "mtu=%d", event->mtu.value);
@@ -104,8 +119,11 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_ENC_CHANGE: {
         struct ble_gap_conn_desc d;
         int fd = ble_gap_conn_find(event->enc_change.conn_handle, &d);
-        ESP_LOGI(TAG, "enc change status=%d encrypted=%d", event->enc_change.status,
-                 fd == 0 ? d.sec_state.encrypted : -1);
+        ESP_LOGI(TAG, "enc change status=%d encrypted=%d bonded=%d key_size=%d",
+                 event->enc_change.status,
+                 fd == 0 ? d.sec_state.encrypted : -1,
+                 fd == 0 ? d.sec_state.bonded : -1,
+                 fd == 0 ? d.sec_state.key_size : -1);
         return 0;
     }
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -123,10 +141,24 @@ static int rx_access(uint16_t conn_handle, uint16_t attr_handle,
     (void)arg;
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
     struct ble_gap_conn_desc desc;
-    if (ble_gap_conn_find(conn_handle, &desc) != 0 || !desc.sec_state.encrypted) {
-        ESP_LOGW(TAG, "write before encryption, requesting pairing");
-        s_pair_pending = true;  /* 由 pop_line 轮询点在 NimBLE 上下文外发起 */
-        return BLE_ATT_ERR_INSUFFICIENT_ENC;
+    int fd = ble_gap_conn_find(conn_handle, &desc);
+    if (fd != 0 || !desc.sec_state.encrypted) {
+        /* 未加密写入一律拒绝,设备不主动发起配对。错误码区分对端:配过对(存储
+         * 里能按身份地址读到 LTK)、只是这条链路没加密 → INSUFFICIENT_ENC,对端
+         * 会用保存的密钥恢复加密;陌生对端 → INSUFFICIENT_AUTHEN,对端会发起
+         * 配对。日志不含写入内容。 */
+        bool bonded = false;
+        if (fd == 0) {
+            struct ble_store_key_sec key_sec;
+            struct ble_store_value_sec value_sec;
+            memset(&key_sec, 0, sizeof key_sec);
+            key_sec.peer_addr = desc.peer_id_addr;
+            bonded = ble_store_read_peer_sec(&key_sec, &value_sec) == 0 &&
+                     value_sec.ltk_present;
+        }
+        ESP_LOGW(TAG, "write before encryption refused bonded=%d", bonded);
+        return bonded ? BLE_ATT_ERR_INSUFFICIENT_ENC
+                      : BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
     }
     uint8_t chunk[64];
     uint16_t out_len = 0;
@@ -175,7 +207,11 @@ static const struct ble_gatt_svc_def s_svcs[] = {
             {
                 .uuid = &NUS_TX_UUID.u,
                 .access_cb = tx_access,
-                .flags = BLE_GATT_CHR_F_NOTIFY,
+                /* 订阅(CCCD 写入)要求已加密的连接:未加密链路上的订阅在协议栈
+                 * 的权限检查处就被拒、到不了应用回调,由中心端在被拒后自己发起
+                 * 配对,被动收不到 EXPORT 行。 */
+                .flags = BLE_GATT_CHR_F_NOTIFY |
+                         BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC,
                 .val_handle = &s_tx_handle,
             },
             { 0 },
@@ -237,9 +273,16 @@ esp_err_t otp_ble_start(void)
     }
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
-    /* SM/SC 由 Kconfig 开启（SECURITY_ENABLE=y、SM_SC=y）；本移植的 ble_hs_cfg
-     * 没有 sm/sm_sc/sm_bonding 字段，只需 IO 能力与 bond 存储。 */
+    /* Just Works（NoInputNoOutput，无 MITM，PRD 边界不变）：打开 bonding，
+     * 双方互发 LTK+IRK，bond 经 ble_store_config_init() 接 NVS 持久化。
+     * 存满（CONFIG_BT_NIMBLE_MAX_BONDS）时 ble_store_util_status_rr 淘汰
+     * 最旧一条，新对端总能配上；配过对的对端重连时直接用保存的密钥加密。 */
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
     ble_store_config_init();
     if (xTaskCreatePinnedToCore(host_task, "otp_ble", NIMBLE_HS_STACK_SIZE,
                                 NULL, configMAX_PRIORITIES - 4, &s_host_task,
@@ -298,22 +341,25 @@ bool otp_ble_ready(void)
 
 bool otp_ble_pop_line(char *buf, size_t cap)
 {
-    /* 写入被加密门拦下时，在这里（应用任务上下文，非 NimBLE 回调）发起配对；
-     * Windows 收到配对请求后完成 Just Works，用户重发指令即可通过。 */
-    if (s_pair_pending && s_conn_handle >= 0) {
-        s_pair_pending = false;
-        int rc = ble_gap_security_initiate(s_conn_handle);
-        ESP_LOGI(TAG, "security initiate rc=%d", rc);
-    }
     if (!s_line_q) return false;
     if (cap < OTP_LINK_LINE_MAX) return false;
     return xQueueReceive(s_line_q, buf, 0) == pdTRUE;
 }
 
+static bool send_one_notification(const char *data, size_t len);
+
 bool otp_ble_reply(const char *text)
 {
     /* 连接已失效时立即放弃:后续通知与重试都没有意义。 */
     if (!otp_ble_ready()) return false;
+    /* 每次发送前再确认加密:未加密(配对尚未完成或中途掉加密)的连接一个字节
+     * 都不发,等中心端完成配对/加密后再由上层重发指令。 */
+    struct ble_gap_conn_desc desc;
+    if (ble_gap_conn_find(s_conn_handle, &desc) != 0 ||
+        !desc.sec_state.encrypted) {
+        ESP_LOGW(TAG, "reply dropped: link not encrypted");
+        return false;
+    }
     /* 一条通知最多携带 MTU-3 字节；MTU 尚未协商完成时按默认 23 算。
      * 超长应答（逐行 LIST/EXPORT）拆成连续多条等长通知发送，USB 路径不受影响。
      * 单条通知失败（mbuf 不足或协议栈忙）延时 10 毫秒重试，最多 5 次；期间
@@ -332,15 +378,12 @@ bool otp_ble_reply(const char *text)
         for (unsigned attempt = 0u; attempt <= 5u && !sent; ++attempt) {
             if (!otp_ble_ready()) break; /* 发送途中断开:不再重试 */
             if (attempt > 0u) vTaskDelay(pdMS_TO_TICKS(10));
-            struct os_mbuf *om = ble_hs_mbuf_from_flat(text + off, n);
-            if (!om) continue;   /* ble_gatts_notify_custom 会接管并释放 om */
-            sent = ble_gatts_notify_custom(s_conn_handle, s_tx_handle, om) == 0;
+            sent = send_one_notification(text + off, n);
         }
         if (!sent) {
             for (unsigned attempt = 0u; attempt < 3u; ++attempt) {
                 if (!otp_ble_ready()) break;
-                struct os_mbuf *om = ble_hs_mbuf_from_flat("\n", 1u);
-                if (om && ble_gatts_notify_custom(s_conn_handle, s_tx_handle, om) == 0) break;
+                if (send_one_notification("\n", 1u)) break;
                 vTaskDelay(pdMS_TO_TICKS(10));
             }
             return false;
@@ -348,4 +391,13 @@ bool otp_ble_reply(const char *text)
         off += n;
     }
     return true;
+}
+
+static bool send_one_notification(const char *data, size_t len)
+{
+    /* 单次通知发送:mbuf 不足或协议栈忙都算失败,由调用方决定重试;
+     * ble_gatts_notify_custom 会接管并释放 om(失败时也释放)。 */
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(data, len);
+    if (!om) return false;
+    return ble_gatts_notify_custom(s_conn_handle, s_tx_handle, om) == 0;
 }

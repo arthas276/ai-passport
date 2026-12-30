@@ -10,8 +10,10 @@
  * While the PC-link page is open the device advertises as OTP-LINK and
  * accepts the same ADD/TIME/DEL/LIST/EXPORT lines over BLE writes. The link
  * page is the physical presence gate for BOTH transports; on top of that the
- * BLE transport refuses writes until the connection is encrypted. Replies are
- * notified back and also keep flowing over USB. */
+ * BLE transport refuses writes until the connection is encrypted, and the TX
+ * characteristic rejects subscriptions from unencrypted links, so pairing is
+ * always initiated by the central side. Replies are notified back and also
+ * keep flowing over USB. */
 
 esp_err_t otp_ble_start(void);
 esp_err_t otp_ble_stop(void);
