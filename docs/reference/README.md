@@ -58,13 +58,16 @@ The engineering rules themselves live under
 - [Packing a Visual Novel into 8 MB with No PSRAM](shinku-chen/packing-a-visual-novel-into-8mb-no-psram.md) — a 5.26 MB image pack and a 1.43 MB script pack around a 7.7 KB largest free block: why the ROM's inflate did not fit, the 3 KB block ceilings and the compression ratio they cost, native-geometry packing, and two silent failures caused by fixed-size limits.
 
 - [Galgame Reader Porting Lessons](shinku-chen/galgame-port-lessons.md) — the shared reader requirements, packing and banded-rendering capabilities, twelve defects that only surfaced on hardware (LVGL 9 label wrap modes, tjpgd's BGR output, `lv_image_set_src` resetting the object size, a root scrollbar from oversized bands, per-band buffers, stack-size and click-swallow traps), and the pre-release acceptance checklist across twelve visual-novel ports.
+- [Porting the Newer Galgame Batch](shinku-chen/newer-galgame-port-lessons.md) — shared rules from eight late-2026 ports: pinned watch sources, immediate-advance key semantics, preview isolation, banded display budgets, separate permanent progress, opening-video downsampling, and source-graph reconciliation.
+- [Network Audio Streaming and Memory Budgeting on AI Passport](shinku-chen/network-audio-streaming.md) — a bounded HTTP-to-ES8311 playback pipeline on the no-PSRAM ESP32-C3: streaming decode, I2S DMA sizing, the JSON and TLS peaks that actually crash it, and how to tell which memory budget ran out.
+- [SoftAP Provisioning, DHCP, and Captive Portal on AI Passport](shinku-chen/softap-provisioning.md) — a provisioning hotspot with DHCP, captive-portal probing and a bounded HTTP form: what to release before Wi-Fi starts, how to cap every request length, and the failure signatures to check first.
 **Application playbooks:**
 
 - [Voice Keychain](shinku-chen/voice-keychain/README.md) — a sound-effects keychain that turns the AI Passport into a pocket audio player.
 - [What to Eat Today](shinku-chen/eat-what/README.md) — a button-driven food roulette that turns the AI Passport into a "what should I eat?" spinner.
 - [Connect Four](shinku-chen/connect-four/README.md) — a landscape 10 × 7 four-in-a-row game with three computer difficulty levels, a two-player mode, synthesized sound, and an idle deep sleep.
 - [Asunabi](shinku-chen/asunabi/README.md) — a portrait visual-novel reader that carries a complete 30-chapter story, originally a Xiaomi Band quick app, with six save slots, chapter select, and auto-play.
-- [Saya no Uta](shinku-chen/saya-no-uta/README.md) — a landscape visual-novel reader with 44 chapters, 3,828 dialogue lines and three endings, read fully offline with three keys.
+- [Saya no Uta](shinku-chen/saya-no-uta/README.md) — a landscape visual-novel reader with 44 chapters, 4,078 dialogue lines and three endings, read fully offline with three keys.
 - [ATRI Reader](shinku-chen/atri-reader/README.md) — a portrait visual-novel reader that plays the complete *ATRI -My Dear Moments-* story offline: 34 chapters, 1,069 scenes, 12,188 dialogue lines, speaker-driven full-body sprites and three endings.
 - [Starry Sky Railroad and Shiro's Journey](shinku-chen/starry-sky-railroad/README.md) — a portrait visual-novel reader carrying a 39-chapter fan port offline, with per-speaker sprites and an automatic save on every scene.
 - [Senren * Banka](shinku-chen/senren-banka/README.md) — a portrait visual novel reader that carries the whole game — story, backgrounds, sprites and event illustrations — on the device, with auto-read, fast-forward, chapter skipping and save slots.
@@ -82,6 +85,14 @@ The engineering rules themselves live under
 - [eden*](shinku-chen/port-eden/README.md) — a landscape reader for *eden\** that fills the panel with one scaled image instead of bands, because the device gives no large contiguous heap.
 - [Stella of the End](shinku-chen/port-stella/README.md) — a landscape reader for the 21-chapter *Stella of the End*, the tightest partition of the batch at 99.20%.
 - [Paper no Mahou Tsukai](shinku-chen/port-paper/README.md) — a landscape reader for *Paper no Mahou Tsukai* with a fixed BGR-to-RGB565 path and a runtime CG cover ratio.
+- [Tenshi☆Sousou RE-BOOT!](shinku-chen/tsxx-reboot/README.md) — a portrait reader with 61,436 script pages, six heroine routes and fifteen endings, driven by the original flag-gated branch system.
+- [Shinuyakata](shinku-chen/shinuyakata/README.md) — a silent portrait reader with 198 runtime pages, 17,409 text records and 56 CG groups, preserving unresolved source nodes rather than inventing content.
+- [Café Stella and the Reaper's Butterflies](shinku-chen/cafestella/README.md) — a landscape reader with 923 story nodes, seven endings, five after stories, complete audio and OP video, packed into three 224×42 bands.
+- [Maitetsu · Niiroku Route](shinku-chen/maitetsu/README.md) — a landscape reader for the four Niiroku chapters, with 35 CGs, preview-only gallery runs and the complete 283.88-second title theme.
+- [9-nine- Kokoiro](shinku-chen/nine-kokoiro/README.md) — a landscape reader with 17 chapters, two loop-gated endings, 30 manual saves and a separate permanent-progress record.
+- [9-nine- Sorairo](shinku-chen/nine-sorairo/README.md) — a landscape reader with 21 chapters, 22 CG groups and a gallery opening that plays from the local pack without clearing the story.
+- [9-nine- Haruiro](shinku-chen/nine-haruiro/README.md) — a landscape reader with 15 chapters, 13 choices and two endings, reconciled line by line against the source graph.
+- [9-nine- Yukiiro](shinku-chen/nine-yukiiro/README.md) — a landscape reader with 23 chapters, 47 choice nodes and two endings, keeping chapter previews out of permanent progress.
 
 ### PhoenixZHC
 
@@ -140,9 +151,30 @@ The engineering rules themselves live under
 
 ### arthas276
 
+**Experience entries:**
+
+- [LVGL CJK Text Layout and Label Pixel Budgets](arthas276/lvgl-cjk-text-layout-and-label-budgets.md) — LVGL breaks CJK lines between any two glyphs with no line-start rule, a label's pixel budget must be derived from the neighbours sharing its rows, and the union-of-fonts glyph gate needs a per-file ASCII rule for subset chrome fonts.
+- [Device-Test Storage Images](arthas276/device-test-storage-images.md) — build a whole NVS partition image and flash it at the partition offset so a device test starts in a late state (one draw short of a milestone, muted, out-of-range), plus the serial-port discipline around it.
+- [Offline CJK Subset Font Generation](arthas276/offline-cjk-subset-font-generation.md) — regenerating a committed LVGL subset font without bun: npx from the npm cache driven through node's own npx-cli.js, a relative output path, and a coverage self-check.
+- [A Web Companion Link over Web Bluetooth and Web Serial](arthas276/web-companion-link-ble-serial.md) — on the tested Windows 11 build a web page cannot start BLE pairing (pair in the system settings first; a failed attempt can jam the pairing service), the 5-second user-activation window in front of `requestDevice()`/`requestPort()`, NimBLE logging pairing-complete when encryption is restored, serial DTR/RTS resetting the board when a port closes, GitHub Pages as the home for the companion page, and the user data a merged image can wipe.
+
 **Application playbooks:**
 
-- [Pocket Password Card](arthas276/pocket-password-card/README.md) — an offline derived-password card: one fixed 8 × 10 grid from a 128-bit seed, sites as row + column + length + mode, masked 8-second reveals, a PIN mode that never appears on the printable card, and on-device seed migration with a CRC-8 checksum.
+- [Pocket Password Card](arthas276/pocket-password-card/README.md) — an offline derived-password card: one fixed 8 × 10 grid from a 128-bit seed, sites as row + column + length + mode, masked 8-second reveals, PIN values that never appear on the printable card, on-device seed migration with a CRC-8 checksum, and a v1.3 computer link (Web Serial and Web Bluetooth) with a printable wallet card (a title, the grid and an optional checksum footer - no site list, no seed) and a night-blue look.
+- [CHEER Pocket Praise Spirit](arthas276/cheer/README.md) — a fully offline praise-card companion: 224 hand-written cards in nine scenes drawn from a no-repeat bag, an 11-row scene picker, favorites, a six-stage lantern with seven glow tiers beyond it, a mute switch, and count/scene/favorites/mute persisted in NVS.
+
+### jakegu10086
+
+**Application playbooks:**
+
+- [Pocket Physics Quiz](jakegu10086/physics-quiz/README.md) — a 60-question offline physics drill that draws ten random questions per round, checks each answer instantly with a one-line explanation, and scores the round by accuracy.
+
+### lewangdev
+
+**Experience entries:**
+
+- [Drawing games and animations directly into RGB565 buffers](lewangdev/direct-rgb565-games.md) — bypass LVGL for moving scenes, reuse rows after DMA completion, and measure frame times on the device.
+- [Using the gyroscope and accelerometer in games](lewangdev/motion-input-games.md) — calibrate a comfortable grip, animate a turn, stabilize steering and detect a single shake.
 
 ## Adding an experience entry
 
