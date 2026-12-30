@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OTP-LINK 蓝牙联机</title>
+<title>OTP-LINK 电脑联机</title>
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; padding: 16px; font: 15px/1.6 system-ui, "Microsoft YaHei", sans-serif;
@@ -20,21 +20,33 @@
   textarea { height: 64px; }
   #log { background: #1a120b; border: 1px solid #6e5a44; border-radius: 8px; padding: 10px;
          height: 200px; overflow-y: auto; font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; }
+  /* 日志高亮走 class，不再往面板里拼 HTML 片段 */
+  #log .hl { color: #ffd98a; }
   #state { font-weight: 600; color: #ffd98a; }
   .hint { font-size: 13px; color: #b08a5a; }
+  /* 配对指引条（带边框的圆角框，沿用页面的深色配色）：Windows 首次点
+   * 「蓝牙连接」与订阅被拒后的指引共用同一条；紧跟在连接按钮那一行
+   * 下面，点「已配对，继续连接」就出现在按钮正下方 */
+  #pair-hint { color: #fff3d6; background: #3d2e1e; border: 1px solid #6e5a44;
+               border-radius: 8px; padding: 8px 10px; margin: 0 0 10px; }
+  #pair-hint a { display: inline-block; margin-right: 12px; }
 </style>
 </head>
 <body>
-<h1>OTP-LINK 蓝牙联机</h1>
-<div class="sub">设备端先开「电脑联机」页，再点连接。需 Chrome / Edge / Android Chrome；iOS Safari 不支持 Web Bluetooth，请用 nRF Connect（写 UUID 6E400002…，订 6E400003…）。Windows 若报 Not paired：先在系统蓝牙设置里配对 OTP-LINK（Just Works）。</div>
+<h1>OTP-LINK 电脑联机</h1>
+<div class="sub">设备端先开「电脑联机」页，再点连接。电脑插上数据线点「数据线连接」即可，无需配对；蓝牙需 Chrome / Edge / Android Chrome，iOS Safari 不支持 Web Bluetooth，请用 nRF Connect（写 UUID 6E400002…，订 6E400003…）。Windows 的蓝牙配对无法从网页发起：先在系统蓝牙设置里配对 OTP-LINK，再点「已配对，继续连接」。</div>
 
 <div class="row">
-  <button id="btn-connect">连接设备</button>
+  <button id="btn-serial" hidden>数据线连接</button>
+  <button id="btn-connect">蓝牙连接</button>
+  <span id="bt-hint" class="hint" hidden>蓝牙需先在系统设置里配对：添加设备 → 蓝牙 → OTP-LINK</span>
   <button id="btn-time" disabled>同步时间</button>
   <button id="btn-list" disabled>刷新列表</button>
   <button id="btn-export" class="ghost" disabled>导出密钥</button>
   <span id="state">未连接</span>
 </div>
+
+<div id="pair-hint" class="hint" hidden>Windows 无法从网页发起蓝牙配对：请先在系统蓝牙设置里配对 OTP-LINK（添加设备 → 蓝牙 → OTP-LINK），或改用「数据线连接」。若系统里已配对仍连不上：设备可能已忘记配对（刷机或重建存储后），请在系统蓝牙设置里删除 OTP-LINK 后重新配对。<a href="ms-settings:bluetooth">打开 Windows 蓝牙设置</a><button id="btn-bt-go">已配对，继续连接</button></div>
 
 <div class="row">
   <input id="add-name" placeholder="账户名（大写字母/数字/空格，≤16 字符）">
@@ -62,33 +74,108 @@ const NUS = { svc: "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
               rx:  "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
               tx:  "6e400003-b5a3-f393-e0a9-e50e24dcca9e" };
 let device = null, rx = null, busy = false, rxbuf = "", exportRows = [];
+/* 数据线（Web Serial）传输状态：serialWriter 持有 writable 锁；serialLoop
+ * 是读循环自身的 Promise，主动断开要等它退出、锁释放后再关串口 */
+let serialPort = null, serialWriter = null, serialReader = null, serialLoop = null;
+/* 任一传输的连接流程进行中（系统选择器开着或握手未完成）：期间两个
+ * 连接按钮都禁用，避免两个系统选择器被先后打开、两种传输被同时拉起 */
+let connecting = false;
+/* 蓝牙或数据线任一已连接：连接标志与「未连接」判断都走这里 */
+const connected = () => !!device || !!serialPort;
+/* Windows 的配对服务对「网页发起的配对」直接报失败，一旦触发可能长
+ * 时间卡死：Windows 上本页连上过蓝牙之前，先在页面内给出配对指引，
+ * 点「已配对，继续连接」才发起连接；订阅首次被拒立即停止不重试
+ * （见 btn-connect 入口、#pair-hint 与 subscribeTx 的 Windows 分支） */
+const isWindows = () => /Windows/i.test(navigator.userAgent);
+/* Windows 两步确认的门：本页这次加载里蓝牙连上过一次（订阅成功）才
+ * 置 true，之后点「蓝牙连接」直接发起、不再指引；只在内存里，刷新后
+ * 回到第一步。数据线连上不影响它。只有 Windows 分支读它。 */
+let btConfirmed = false;
+/* 复制按钮只跟「本次连接里成功导出过」走：连接与断开都会把这次连接
+ * 的导出结果作废（复制回到禁用），导出框里的旧文本仍留着供查看 */
+let exportFresh = false;
 /* decoder 在每次连接建立时新建（见连接处理），整个连接内共用这一个：
  * decode 带 {stream:true} 时，被片边界切开的多字节字符会留到下一片拼完
  * 再输出；每片新建解码器会把残缺序列替换成乱码（U+FFFD）。跨连接复用
- * 会把上一连接的流式残留带进来，所以连接时必须换新的。 */
+ * 会把上一连接的流式残留带进来，所以连接时必须换新的。蓝牙与数据线
+ * 共用同一套解码、组行和 handleLine。 */
 let decoder = null;
-/* 保守的 BLE 单次写入长度：默认 ATT MTU 23 再去掉 3 字节头 */
+/* 保守的 BLE 单次写入长度：默认 ATT MTU 23 再去掉 3 字节头。
+ * 数据线不受此限制：一次写整行。 */
 const CHUNK = 20;
+/* v1.8 固件把 TX 通知订阅改成「链路已加密才接受」。未配对的中心端
+ * 第一次 startNotifications 会被拒；配对由中心端被拒后自行发起
+ * （Just Works），设备不主动发起配对。所以被拒后只记录错误、把状态切到
+ * 「等待配对…」，再约每秒重试订阅一次，最多等 PAIRING.maxWaitMs（手机上
+ * 完成配对可能要几十秒，比密码卡的 20 秒放宽到 60 秒），期间不向设备
+ * 写入任何数据。Windows 上订阅被拒不等待：立即停止并给指引。
+ * v1.7 固件的 TX 订阅不要求加密：订阅直接成功，走不到等待分支。 */
+const PAIRING = { retryMs: 1000, maxWaitMs: 60000 };
+/* 通知订阅成功之前绝不向设备发送任何指令：按钮保持禁用，
+ * send 里也拦一道（订阅未完成时指令一律拒绝）。 */
+let linkReady = false;
+/* 状态栏文字：首次订阅尝试之前显示「连接中…」，订阅被拒进入
+ * 等待后才显示「等待配对…」（已配对的连接不该闪现等待提示）。 */
+let pairWait = false;
+/* 连续连接失败次数：订阅成功清零；达到 2 次时在「连接失败」日志后面
+ * 追加一条到系统蓝牙设置删除/重新配对的恢复提示（设备存储重建或整机
+ * 刷写后会忘记配对，系统这边还记着时会反复连接失败）。 */
+let connFails = 0;
+/* 连接代次：每次断开自增。等待配对的旧流程醒来后发现代次已变，
+ * 说明这条连接已被断开重连，直接安静退出，不碰新连接的状态。 */
+let connGen = 0;
+/* 页面主动断开时的代次：点「断开」或失败收尾在调 disconnect() 之前
+ * 同步记下当时的 connGen。onDisconnected 用它区分「页面主动拆链」与
+ * 「对端掉线」——前者的断开事件不弹「忘记配对」指引；订阅被拒分支用
+ * 它识别「用户已放弃的流程」，无论被拒事件和断开事件谁先到都不再提示。 */
+let userAbortGen = null;
 
 const $ = id => document.getElementById(id);
-const log = (s, cls) => { const d = $("log"); d.innerHTML += (cls ? `<span style="color:#ffd98a">${s}</span>` : s) + "\n"; d.scrollTop = d.scrollHeight; };
+const friendly = e => (e && e.message) ? e.message : String(e);
+/* 日志用 textContent 逐行追加：设备应答里即使混进标记字符也只会被
+ * 原样显示；高亮行挂 .hl class（见样式里的 #log .hl） */
+const log = (s, cls) => {
+  const d = document.createElement("div");
+  if (cls) d.className = "hl";
+  d.textContent = s;
+  const box = $("log");
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+};
 
-function setUI(connected) {
-  for (const id of ["btn-time", "btn-list", "btn-export", "btn-add"]) $(id).disabled = !connected;
-  $("btn-copy").disabled = true;
-  $("btn-connect").textContent = connected ? "断开" : "连接设备";
-  $("state").textContent = connected ? "已连接" : "未连接";
-  if (!connected) device = null;
+const ACTION_IDS = ["btn-time", "btn-list", "btn-export", "btn-add"];
+function setButtons() {
+  const on = connected() && !connecting && linkReady;
+  for (const id of ACTION_IDS) $(id).disabled = !on;
+  /* 复制只跟「本次连接里成功导出过」走：指令收尾、断开、重连都不会
+   * 把上一次连接的导出内容重新变成可复制（L8d 同款约束） */
+  $("btn-copy").disabled = !exportFresh || !$("export-out").value;
+  /* 两种传输互斥：一种已连接时禁用另一种的连接按钮；任一连接流程
+   * 进行中（connecting）时两个连接按钮都禁用 */
+  $("btn-connect").disabled = !!serialPort || connecting;
+  $("btn-serial").disabled = !!device || connecting;
+  /* 指引条里的「已配对，继续连接」与连接互斥：任一传输已连接或连接
+   * 流程进行中时禁用（条本身只在 Windows 未连接时出现） */
+  $("btn-bt-go").disabled = !!device || !!serialPort || connecting;
+  $("btn-connect").textContent = device ? "断开" : "蓝牙连接";
+  $("btn-serial").textContent = serialPort ? "断开数据线" : "数据线连接";
+  /* 常驻小字只面向 Windows（其他平台等配对即可），未连接时可见 */
+  $("bt-hint").hidden = !isWindows() || connected();
+  $("state").textContent =
+    serialPort ? "已连接（数据线）"
+    : device ? (linkReady ? "已连接"
+                          : (pairWait ? "等待配对…" : "连接中…"))
+             : "未连接";
 }
 
 /* 导出行校验：设备补发换行会把过长的 EXPORT 行截成两半，截断行的开头
  * 仍是 otpauth://totp/，外观像完整链接，复制到别的验证器会得到错误密钥。
  * 只查「四个参数非空」还不够：换行若恰好落在 period 值中间（…&period=3），
  * 行数相符、参数也齐全，错误的周期就会进备份。所以取值要与 Python 端
- * （validate_export_uri）一致地查：digits 是 6/7/8，period 是 30/60，
- * algorithm 是 SHA1/SHA256/SHA512，secret 只含 Base32 字符（A-Z、2-7，
- * 允许 = 填充）。百分号编码的账户名由 URLSearchParams 照常解码，不参与
- * 校验。行数仍与设备报告的 n 比对。 */
+ * （tools/otp_tool.py 的 validate_export_uri）一致地查：digits 是 6/7/8，
+ * period 是 30/60，algorithm 是 SHA1/SHA256/SHA512，secret 只含 Base32
+ * 字符（A-Z、2-7，允许 = 填充）。百分号编码的账户名由 URLSearchParams
+ * 照常解码，不参与校验。行数仍与设备报告的 n 比对。 */
 const BASE32_RE = /^[A-Z2-7]+=*$/;
 
 function validExportRow(row) {
@@ -122,25 +209,183 @@ function handleLine(line) {
       /* 校验不通过就不把内容当成功结果放进导出框 */
       log(problem, 1);
       $("export-out").value = "";
-      $("btn-copy").disabled = true;
+      exportFresh = false;
+      setButtons();
       return;
     }
     $("export-out").value = exportRows.join("\n");
-    $("btn-copy").disabled = !exportRows.length;
+    exportFresh = exportRows.length > 0;
+    setButtons();
     return;
   }
+  /* 其余行不进任何解析：LIST 行、OK/ERR 应答只展示在日志面板里
+   * （与 tools/otp_tool.py 的做法一致——按已知前缀取数据行，固件
+   * 日志等杂行到了这里也只落在展示层，不会污染导出内容） */
   if (line.startsWith("EXPORT ")) {
     const row = line.slice("EXPORT ".length).trim();
     if (row) exportRows.push(row);
   }
 }
 
+/* 断开清理（蓝牙断开事件与数据线读循环收尾共用，不要复制两份）：
+ * 作废传输与界面状态；导出框里的旧文本保留供查看，但复制按钮回到
+ * 禁用（exportFresh 复位），下次连接要重新导出才能再复制 */
+function handleDisconnected() {
+  rxbuf = "";
+  decoder = null;
+  rx = null;
+  linkReady = false;
+  pairWait = false;
+  exportRows = [];
+  exportFresh = false;
+  device = null;
+  serialPort = null;
+  serialWriter = null;
+  serialLoop = null;
+  setButtons();
+  log("已断开");
+}
+
+/* 断开事件只挂在蓝牙设备上。linkReady 之前的掉线说明链路刚建立就被
+ * 对端拆了：Windows 上多半是设备已忘记这台电脑的配对（刷机或重建存储
+ * 后），给删除重配指引；其他平台提示取消配对后重连。linkReady 之后
+ * 的断开只显示「已断开」。页面主动拆链（点「断开」、失败收尾）不弹
+ * 指引：userAbortGen 在调 disconnect() 之前同步记下，无论事件何时到，
+ * 比对都成立。connGen 自增作废还在等待配对的旧流程（竞态处理）。 */
+function onDisconnected() {
+  const wasReady = linkReady;
+  const pageEnded = userAbortGen === connGen;
+  connGen++;
+  handleDisconnected();
+  if (!wasReady && !pageEnded) {
+    if (isWindows()) {
+      log("连接刚建立就断开：多半是设备已忘记这台电脑的配对（刷机或重建存储后会这样）。" +
+          "请在蓝牙设置里删除 OTP-LINK，再重新配对。", 1);
+    } else {
+      log("连接刚建立就断开：请在手机的蓝牙设置里取消 OTP-LINK 的配对，再重新连接。", 1);
+    }
+  }
+}
+
+/* v1.8：先订阅 TX 通知。被拒（链路未加密）时只记录错误进入等待，
+ * 不向设备写入任何数据（配对由中心端被拒后自行发起，设备不主动
+ * 发起配对），然后约每秒重试一次，最多等 PAIRING.maxWaitMs。
+ * gen 是发起本次连接时的连接代次：等待期间设备断开重连会让代次过期，
+ * 本函数随即安静返回 false，不碰新连接。
+ * 返回 true = 订阅成功；返回 false = 等待期间设备断开或代次过期
+ * （onDisconnected 已复位界面）；超时或不可重试的错误则先在日志里给出
+ * 原因再抛错，交给连接流程现有的失败路径断开并复位。 */
+async function subscribeTx(txChar, gen) {
+  const deadline = Date.now() + PAIRING.maxWaitMs;
+  let firstRejection = false, retries = 0;
+  while (true) {
+    if (connGen !== gen || !device || !device.gatt || !device.gatt.connected) return false;
+    try {
+      await txChar.startNotifications();
+      return connGen === gen;
+    } catch (e) {
+      /* 特征不存在或平台不支持通知：重试没有意义，直接失败并说明原因。
+       * 其余错误名（各平台对「链路未加密/认证不足」的报法不统一）都按
+       * 等待配对处理。 */
+      if (e && (e.name === "NotSupportedError" || e.name === "NotFoundError")) {
+        log("通知订阅失败（" + e.name + ": " + friendly(e) +
+            "）：该平台或设备不支持此特征的通知，重试无意义", 1);
+        throw new Error("通知订阅未完成（" + e.name + "）");
+      }
+      if (!firstRejection) {
+        firstRejection = true;
+        if (isWindows()) {
+          /* 用户点「断开」后的被拒属于用户已放弃的流程：无论被拒和断开
+           * 事件谁先到都不提示（断开分支在调 disconnect() 前已同步记下
+           * userAbortGen，见 btn-connect）；对端或主机自己断线的被拒不在
+           * 此列，仍按原行为给出指引。 */
+          if (userAbortGen === gen) return false;
+          /* Windows 的配对服务对「网页发起的配对」直接报失败：每重试一次
+           * 就失败一次，还会拖住系统设置里的配对——立即停止并给指引。
+           * 这是「还没配对」不是连接失败：catch 里按 noFailureCount 跳过
+           * 计数。真机上 Windows 的被拒报 NetworkError: Authentication
+           * failed；NotSupportedError / NotFoundError 走上面那条「不支持、
+           * 快速失败」分支，到不了这里。 */
+          log("通知订阅被拒（链路未加密）：" + (e && e.name ? e.name + ": " : "") +
+              friendly(e) + "。Windows 无法从网页发起配对：请先在系统蓝牙设置里" +
+              "配对 OTP-LINK（添加设备 → 蓝牙 → OTP-LINK），配对后点「已配对，继续连接」；" +
+              "或改用「数据线连接」。若系统里已配对仍连不上：设备可能已忘记配对" +
+              "（刷机或重建存储后），请在系统蓝牙设置里删除 OTP-LINK 后重新配对。", 1);
+          $("pair-hint").hidden = false;
+          const err = new Error("通知订阅未完成（Windows 需先在系统设置里配对）");
+          err.noFailureCount = true;
+          throw err;
+        }
+        pairWait = true;
+        setButtons();
+        log("通知订阅被拒（链路未加密）：" + (e && e.name ? e.name + ": " : "") +
+            friendly(e) + "，等待配对…请在手机上完成配对（留意系统弹窗）", 1);
+      } else {
+        if (Date.now() >= deadline) {
+          log("等待配对超时（" + Math.round(PAIRING.maxWaitMs / 1000) + " 秒），通知订阅仍未成功。" +
+              "安卓：请留意并同意系统的配对提示；Windows：请先在系统蓝牙设置里" +
+              "配对名为 OTP-LINK 的设备，再回到本页点连接。", 1);
+          throw new Error("通知订阅未完成（等待配对超时）");
+        }
+        retries++;
+        log("通知订阅重试第 " + retries + " 次…", 1);
+      }
+      /* 首次被拒后的下一次尝试同样先等一个 retryMs，保持约每秒一次的节奏 */
+      await new Promise(r => setTimeout(r, PAIRING.retryMs));
+    }
+  }
+}
+
 $("btn-connect").onclick = async () => {
-  if (device) { device.gatt.disconnect(); return; }
+  if (device) {
+    $("pair-hint").hidden = true;   // 用户主动断开：指引条使命完成
+    userAbortGen = connGen;   // 记下页面主动拆链的代次：其后的断开事件不弹指引
+    device.gatt.disconnect();
+    return;
+  }
+  if (connecting) return;   // 已有连接流程进行中：不叠加第二个
+  if (isWindows() && !btConfirmed) {
+    /* Windows 首次连接（本页还没连上过蓝牙）不直接发起，先给配对指引。
+     * 不用浏览器的同步确认弹窗：浏览器的点击手势（transient user
+     * activation）只保留 5 秒，requestDevice 又要求存在这样的手势——
+     * 说明读超过 5 秒再点「确定」，弹窗关闭时手势已过期，设备选择器
+     * 弹不出来。改成页面内两步：指引条里的按钮被点下时本身就是一次
+     * 新手势，不受时间限制。这里不发任何请求：不改 connecting、不
+     * 计入 connFails，状态仍是「未连接」。 */
+    $("pair-hint").hidden = false;
+    log("Windows 上的蓝牙需要先在系统设置里配对 OTP-LINK：已配对的请点「已配对，继续连接」");
+    return;
+  }
+  return bleConnect();
+};
+
+/* 「已配对，继续连接」（#pair-hint 里的按钮）：两步确认的第二步，这次
+ * 点击本身就是新的用户手势。从进入到 requestDevice 之间不能有 await
+ * （bleConnect 在第一个 await 前同步发起请求）。互斥：已连接或等待配对
+ * （device 已置位）、连接流程进行中、数据线已连接时直接返回 */
+$("btn-bt-go").onclick = () => {
+  if (device || connecting || serialPort) return;
+  return bleConnect();
+};
+
+/* 连接流程主体：btn-connect（非 Windows，或 Windows 上已连上过一次）
+ * 与 btn-bt-go（两步确认的第二步）共用。调用方保证互斥（device 为空
+ * 且没有进行中的 connecting 流程） */
+async function bleConnect() {
+  connecting = true;
+  /* 本流程是否仍持有标志：在进入等待配对前提前解除后，finally 不再清，
+   * 免得旧流程的收尾把新流程刚置位的标志抹掉 */
+  let holdsConnecting = true;
+  setButtons();
+  /* 本次连接的代次：等待/失败期间若发生断开重连，代次即过期 */
+  const gen = connGen;
   try {
-    device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: "OTP-LINK" }],
-                                                       optionalServices: [NUS.svc] });
-    device.addEventListener("gattserverdisconnected", () => { log("已断开"); setUI(false); });
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: "OTP-LINK" }],
+      optionalServices: [NUS.svc],
+    });
+    /* onDisconnected 是同一个函数引用：同一设备重连不会重复注册 */
+    device.addEventListener("gattserverdisconnected", onDisconnected);
     const server = await device.gatt.connect();
     const svc = await server.getPrimaryService(NUS.svc);
     rx = await svc.getCharacteristic(NUS.rx);
@@ -149,10 +394,22 @@ $("btn-connect").onclick = async () => {
     decoder = new TextDecoder();
     rxbuf = "";
     const tx = await svc.getCharacteristic(NUS.tx);
-    await tx.startNotifications();
-    /* 通知是字节流分片：流式解码后按行拼好再展示、解析 */
+    /* 订阅成功前不发任何指令，指令按钮也保持禁用；首试之前显示
+     * 「连接中…」，订阅被拒后才切换成「等待配对…」 */
+    linkReady = false;
+    pairWait = false;
+    /* 选择器与 gatt 握手已结束：解除「连接进行中」——等待配对期间仍可
+     * 点「断开」中止等待（device 已置位，数据线按钮已被互斥禁用） */
+    connecting = false;
+    holdsConnecting = false;
+    setButtons();
+    /* 等待期间设备断开或代次过期时 subscribeTx 返回 false：
+     * onDisconnected 已复位界面，这里不再补刀 */
+    if (!(await subscribeTx(tx, gen))) return;
+    /* 通知是字节流分片：流式解码后按行拼好再展示、解析（与数据线
+     * 读循环共用同一套组行与 handleLine） */
     tx.addEventListener("characteristicvaluechanged", e => {
-      rxbuf += decoder.decode(e.target.value, {stream: true});
+      rxbuf += decoder.decode(e.target.value, { stream: true });
       let i;
       while ((i = rxbuf.indexOf("\n")) >= 0) {
         const line = rxbuf.slice(0, i).trim();
@@ -162,32 +419,206 @@ $("btn-connect").onclick = async () => {
         handleLine(line);
       }
     });
-    log("已连接 " + (device.name || "?") + "，等待配对加密完成…");
-    setUI(true);
-  } catch (e) { log("连接失败: " + e.message, 1); setUI(false); }
+    linkReady = true;
+    btConfirmed = true;   // 本页连上过一次：Windows 两步确认从此不再拦
+    pairWait = false;
+    connFails = 0;
+    $("pair-hint").hidden = true;   // 已连上：指引条使命完成
+    log("已连接 " + (device.name || "?") + "，链路已加密，可以发送指令");
+    setButtons();
+  } catch (e) {
+    /* 代次已过期 = 这条连接已被断开重连：失败属于旧流程，不能打印
+     * 「连接失败」、更不能断开 device 现在指向的新连接 */
+    if (connGen !== gen) return;
+    /* 带 noFailureCount 的错误（Windows 的「还没配对」指引路径）按定义
+     * 不算连接失败：指引已在 subscribeTx 里打过，这里不再补「连接失败」 */
+    if (!e || !e.noFailureCount) log("连接失败: " + friendly(e), 1);
+    /* 取消设备选择器不算连接失败：requestDevice 被拒时 device 还是 null。
+     * 恢复提示只在本次确实计了数时判断——放在计数外面的话，先真实失败
+     * 两次后，之后每次取消都会把旧计数再弹一遍 */
+    if (device) {
+      /* Windows 的「还没配对」指引路径（noFailureCount）不是连接失败：
+       * 不计数、不弹恢复提示 */
+      if (!e || !e.noFailureCount) {
+        connFails++;
+        if (connFails >= 2) {
+          log("已连续 " + connFails + " 次连接失败。请打开系统的蓝牙设置查看 OTP-LINK：" +
+              "已配对就先删除再重新配对，未配对就直接配对，然后回到本页重试。" +
+              "（设备刷机或重建存储后会忘记配对，需要重新配对。）", 1);
+        }
+      }
+    }
+    /* 中途失败要主动断开 gatt：设备侧保持连接会停止广播，影响重连。
+     * 这一步是页面主动拆链：先记下代次，随后的断开事件不弹
+     * 「连接刚建立就断开」指引（那是给对端掉线用的）。 */
+    if (device && device.gatt && device.gatt.connected) {
+      userAbortGen = gen;
+      device.gatt.disconnect();
+    }
+    device = null;
+    linkReady = false;
+    pairWait = false;
+    setButtons();
+  } finally {
+    if (holdsConnecting) {
+      connecting = false;
+      setButtons();
+    }
+  }
+}
+
+/* —— 数据线（Web Serial）传输 —— */
+
+/* 按安全顺序放控制线并关闭串口：先 requestToSend=false 再
+ * dataTerminalReady=false，最后 close()。按浏览器的方式打开串口（两根
+ * 线一起置位）→ 使用 → 按这个顺序放线 → 关闭，设备不复位；而置位后
+ * 直接关闭会让设备复位——Windows 关句柄时把两根线一前一后放掉。浏览器
+ * 支持 open 的信号成员时两根线全程不置位，这里放线只是无害的多余动作；
+ * 不支持时才靠这个顺序兜底。writer 先 close 等挂起的写结束、失败再放锁；
+ * 设备可能已经不在了，每一步都可能抛错，都要吞掉 */
+async function closeSerialPort(port) {
+  if (serialWriter) {
+    /* close 可能永不决出（设备停止收字节）：限时 1 秒，超时后继续走
+     * releaseLock 和放线步骤，不能把界面卡在旧状态 */
+    try {
+      await Promise.race([
+        serialWriter.close(),
+        new Promise(r => setTimeout(r, 1000)),
+      ]);
+    } catch (_) {}
+    try { serialWriter.releaseLock(); } catch (_) {}
+    serialWriter = null;
+  }
+  try { await port.setSignals({ requestToSend: false }); } catch (_) {}
+  try { await port.setSignals({ dataTerminalReady: false }); } catch (_) {}
+  try { await port.close(); } catch (_) {}
+}
+
+async function serialDisconnect() {
+  const port = serialPort;
+  if (!port) return;
+  $("pair-hint").hidden = true;   // 用户主动断开：指引条使命完成
+  serialPort = null;   // 先摘标志：读循环随后自行退出，走不到掉线收尾
+  if (serialReader) {
+    try { await serialReader.cancel(); } catch (_) {}
+  }
+  if (serialLoop) {
+    try { await serialLoop; } catch (_) {}
+    serialLoop = null;
+  }
+  await closeSerialPort(port);
+  handleDisconnected();
+}
+
+/* 读循环：与蓝牙同一套流式解码和按行拆分；固件日志行（ESP_LOG 输出，
+ * I/W/E/D/V 打头带时间戳）直接丢弃、不进日志面板、也不进解析。数据行
+ * 的取舍仍由 handleLine 按已知前缀处理（与 tools/otp_tool.py 一致）。
+ * 生命周期只由 serialPort === port 决定（不借用蓝牙的连接代数）。循环
+ * 退出时若不是主动断开（主动断开已先把 serialPort 置空），设备是被拔掉
+ * 或串口消失，按已断开做同一套清理 */
+async function serialReadLoop(port) {
+  let reader = null;
+  try {
+    reader = port.readable.getReader();
+    serialReader = reader;
+    while (serialPort === port) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      rxbuf += decoder.decode(value, { stream: true });
+      let i;
+      while ((i = rxbuf.indexOf("\n")) >= 0) {
+        const line = rxbuf.slice(0, i).trim();
+        rxbuf = rxbuf.slice(i + 1);
+        if (!line) continue;
+        if (/^[IWEDV] \(\d+\) /.test(line)) continue;
+        log("← " + line);
+        handleLine(line);
+      }
+    }
+  } catch (_) {
+    /* 读错误：设备被拔、进入休眠导致串口消失——按已断开处理（见下） */
+  } finally {
+    if (reader && serialReader === reader) serialReader = null;
+    if (reader) {
+      try { reader.releaseLock(); } catch (_) {}
+    }
+  }
+  if (serialPort === port) {
+    await closeSerialPort(port);
+    handleDisconnected();
+  }
+}
+
+$("btn-serial").onclick = async () => {
+  if (serialPort) { await serialDisconnect(); return; }
+  if (connecting) return;   // 已有连接流程进行中：不叠加第二个
+  connecting = true;
+  setButtons();
+  let port = null;
+  try {
+    /* requestPort 要浏览器的点击手势：进入处理函数后同步调用，
+     * 之前不能有 await（与蓝牙的 requestDevice 同一约束） */
+    port = await navigator.serial.requestPort();
+    /* dataTerminalReady/requestToSend 是 Web Serial openOption 的成员：
+     * 支持的浏览器全程不置位两根控制线（关标签页、刷新、崩溃也不会
+     * 复位设备）；不支持的浏览器忽略未知成员、回到「打开时一起置位」，
+     * 那时主动断开仍按 RTS→DTR→关闭 的顺序放线兜底 */
+    await port.open({ baudRate: 115200, dataTerminalReady: false, requestToSend: false });
+    serialWriter = await port.writable.getWriter();
+    serialPort = port;
+    /* 与蓝牙同一套行缓冲：每次连接新建解码器并清空行缓冲 */
+    decoder = new TextDecoder();
+    rxbuf = "";
+    linkReady = true;
+    pairWait = false;
+    connFails = 0;
+    $("pair-hint").hidden = true;   // 改用数据线成功：指引条使命完成
+    log("已通过数据线连接，可以发送指令");
+    setButtons();
+    serialLoop = serialReadLoop(port);
+  } catch (e) {
+    /* requestPort 被拒（此时还没拿到 port）才是用户取消：不计数不出
+     * 提示；拿到 port 之后的失败（哪怕同名）一律按「数据线连接失败」
+     * 处理并清理——与蓝牙流程的 if (device) 判据对称。本流程不借用
+     * 蓝牙的连接代数，任何退出路径都走这里的清理 */
+    if (!port && e && e.name === "NotFoundError") {
+      log("已取消选择串口");
+      return;
+    }
+    log("数据线连接失败: " + friendly(e) +
+        "。端口可能被其他程序占用（命令行工具、串口监视器或另一个浏览器标签页）", 1);
+    serialPort = null;
+    if (port) await closeSerialPort(port);
+    setButtons();
+  } finally {
+    connecting = false;
+    setButtons();
+  }
 };
 
 async function send(line) {
-  if (!device || busy) return;
+  if (!connected() || busy) return;
+  if (!linkReady) {
+    /* 通知订阅成功之前绝不发送：等待配对期间的指令一律拒绝 */
+    log("通知订阅尚未完成（等待配对中），暂不能发送指令", 1);
+    return;
+  }
   busy = true;
   const bytes = new TextEncoder().encode(line + "\n");
   const once = async () => {
     log("→ " + line);
-    /* 一行最长约 200 字符，超过默认 MTU：分片顺序写入，由接收端组行 */
+    /* 数据线一次写整行（按 MTU 分片是蓝牙的事）；蓝牙一行最长约
+     * 200 字符，超过默认 MTU：分片顺序写入，由接收端组行 */
+    if (serialWriter) {
+      await serialWriter.write(bytes);
+      return;
+    }
     for (let i = 0; i < bytes.length; i += CHUNK) {
       await rx.writeValue(bytes.subarray(i, Math.min(i + CHUNK, bytes.length)));
     }
   };
   try { await once(); }
-  catch (e) {
-    log("发送失败: " + e.message, 1);
-    /* 配对升级在订阅后 ~0.1s 由设备发起，Windows 完成 Just Works 需几秒：重试一次 */
-    if (/pair/i.test(e.message)) {
-      await new Promise(r => setTimeout(r, 4000));
-      try { await once(); log("重试成功"); }
-      catch (e2) { log("重试仍失败: " + e2.message, 1); }
-    }
-  }
+  catch (e) { log("发送失败: " + friendly(e), 1); }
   busy = false;
 }
 
@@ -195,6 +626,7 @@ $("btn-time").onclick = () => send("TIME " + Math.floor(Date.now() / 1000));
 $("btn-list").onclick = () => send("LIST");
 $("btn-export").onclick = () => {
   exportRows = [];
+  exportFresh = false;
   $("export-out").value = "";
   $("btn-copy").disabled = true;
   send("EXPORT");
@@ -215,6 +647,17 @@ $("btn-add").onclick = () => {
   if (!name) return log("请填账户名", 1);
   send("ADD " + name + " " + raw.replace(/\s+/g, ""));
 };
+
+/* 数据线按钮只在暴露 navigator.serial 的浏览器上显示：仅桌面版
+ * Chrome / Edge 实际可用（安卓 Chrome 也有该接口，但通常没有可用串口）。
+ * 支持数据线时把「数据线连接」排在「蓝牙连接」前面（不支持的平台按钮
+ * 隐藏，顺序无所谓） */
+$("btn-serial").hidden = !("serial" in navigator);
+if ("serial" in navigator) $("btn-connect").before($("btn-serial"));
+/* 常驻小字与配对指引条只面向 Windows（其他平台等配对即可） */
+$("bt-hint").hidden = !isWindows() || connected();
+$("pair-hint").hidden = true;
+setButtons();
 </script>
 </body>
 </html>
