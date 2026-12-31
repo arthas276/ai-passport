@@ -4,8 +4,43 @@
 otp_ble.c is firmware-only (no NimBLE host on the build machine), so these
 pins hold the security contract at source level: encrypted-only TX
 subscription, bond-aware RX errors, no device-initiated pairing, explicit
-SM parameters, and the encryption gate ahead of every notification send.
-Each pin has a mutation-verified counterpart (see patches/fw-progress.md).
+SM parameters, and an encryption gate (re-checked before every send against
+a connection-generation snapshot) ahead of the single notification call
+site. sdkconfig.defaults pins use ^KEY=value$ anchors so a prefix value
+(CONFIG_BT_NIMBLE_MAX_BONDS=30), appended text or a commented line cannot
+sneak past.
+
+Mutation registry, self-contained (review p1 finding 2 + this rework): every
+row was verified to make the listed test fail when the defect is injected
+into copies of main/otp_ble.c / sdkconfig.defaults outside the checkout.
+
+| ID  | Injected defect                                                 | Test that must fail |
+| --- | --------------------------------------------------------------- | ------------------- |
+| M1  | TX flags drop BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC                | test_tx_flags_require_encrypted_subscription |
+| M2  | RX flags gain ENC (BLE_GATT_CHR_F_WRITE | ...)                  | test_rx_flags_stay_plain_write |
+| M3  | otp_ble_pop_line calls ble_gap_security_initiate again          | test_device_never_initiates_pairing |
+| M4a | otp_ble_reply encryption gate removed entirely                  | test_reply_gate_drops_unencrypted_before_any_notification |
+| M4b | notification call moved before the gate                         | test_reply_gate_drops_unencrypted_before_any_notification |
+| M5a | sm_bonding = 0                                                  | test_security_params_are_explicit_in_start |
+| M5b | sm_our_key_dist drops BLE_SM_PAIR_KEY_DIST_ID                   | test_security_params_are_explicit_in_start |
+| M5c | store_status_cb = NULL                                          | test_security_params_are_explicit_in_start |
+| M6a | REPEAT_PAIRING returns without deleting the old bond            | test_repeat_pairing_deletes_old_bond_then_retries |
+| M6b | returns RETRY before ble_store_util_delete_peer                 | test_repeat_pairing_deletes_old_bond_then_retries |
+| M7a | rx_access answers INSUFFICIENT_AUTHEN for every peer            | test_rx_access_answers_bond_aware_errors |
+| M7b | rx_access drops the ltk_present bond check                      | test_rx_access_answers_bond_aware_errors |
+| M8a | CONFIG_BT_NIMBLE_MAX_BONDS=2                                    | test_sdkconfig_pins_nimble_security_defaults |
+| M8b | CONFIG_BT_NIMBLE_SM_SC line deleted                             | test_sdkconfig_pins_nimble_security_defaults |
+| M9  | ESP_LOGI downgraded to ESP_LOGD                                 | test_logging_stays_within_info_warn_error |
+| A   | reply gate keeps the WARN but drops `return false;`             | test_reply_gate_drops_unencrypted_before_any_notification |
+| B   | rx_access gate weakened to `if (fd != 0)`                       | test_rx_gate_checks_encryption_too |
+| C   | NUS_RX_UUID / NUS_TX_UUID swapped in the characteristic table   | test_characteristic_bindings |
+| D   | un-gated ble_gatts_indicate_custom added before the gate        | test_reply_gate_drops_unencrypted_before_any_notification |
+| E   | CONFIG_BT_NIMBLE_MAX_BONDS=30 (=3 is only a prefix)             | test_sdkconfig_pins_nimble_security_defaults |
+| F   | otp_ble_reply stops snapshotting handle/gen at entry            | test_reply_uses_connection_generation_snapshot |
+| G   | send_one_notification reads s_conn_handle again                 | test_send_one_notification_uses_passed_handle |
+| H   | per-send reply_link_valid re-check removed (chunk/newline path) | test_reply_uses_connection_generation_snapshot |
+| I   | reply_link_valid drops the generation comparison                | test_reply_link_valid_rechecks_generation_and_handle |
+| J   | one s_conn_gen++ removed (CONNECT/DISCONNECT/on_reset/stop)     | test_connection_generation_bumps_at_lifecycle_points |
 """
 
 from pathlib import Path
@@ -37,8 +72,44 @@ def function_body(source: str, name: str) -> str:
     raise AssertionError(f"function is unterminated: {name}")
 
 
+def between(text: str, start_marker: str, end_marker: str) -> str:
+    start = text.index(start_marker)
+    end = text.index(end_marker, start + len(start_marker))
+    return text[start:end]
+
+
 TX_FLAGS_PIN = (
     r"\.flags = BLE_GATT_CHR_F_NOTIFY\s*\|\s*BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC"
+)
+# uuid + access_cb + flags must stay bound to the same characteristic;
+# swapping the uuid (mutation C) breaks these cross-line matches.
+RX_CHR_PIN = re.compile(
+    r"\.uuid = &NUS_RX_UUID\.u,\s*"
+    r"\.access_cb = rx_access,\s*"
+    r"\.flags = BLE_GATT_CHR_F_WRITE,"
+)
+TX_CHR_PIN = re.compile(
+    r"\.uuid = &NUS_TX_UUID\.u,\s*"
+    r"\.access_cb = tx_access,\s*"
+    r"(?:/\*.*?\*/\s*)?"
+    r"\.flags = BLE_GATT_CHR_F_NOTIFY\s*\|\s*BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC,",
+    re.DOTALL,
+)
+# The reply gate pinned as a whole sentence: a WARN without the refusal is
+# exactly mutation A.
+GATE_SENTENCE_PIN = (
+    r"if \(!reply_link_valid\(conn_handle, conn_gen\)\) \{"
+    r"\s*ESP_LOGW\(TAG, \"reply dropped: link not encrypted\"\);"
+    r"\s*return false;\s*\}"
+)
+# Every NimBLE call that can push bytes to the peer. Exactly one call site
+# may exist in the file and it must sit after the gate (mutations D/M4b).
+NOTIFY_CALL_PINS = (
+    "ble_gatts_notify(",
+    "ble_gatts_notify_custom(",
+    "ble_gatts_notify_multiple_custom(",
+    "ble_gatts_indicate(",
+    "ble_gatts_indicate_custom(",
 )
 SDKCONFIG_PINS = (
     "CONFIG_BT_NIMBLE_MAX_BONDS=3",
@@ -72,18 +143,96 @@ class OtpBleSecurityPinsTest(unittest.TestCase):
         self.assertNotIn("ble_gap_security_initiate", self.source)
         self.assertNotIn("s_pair_pending", self.source)
 
+    def test_characteristic_bindings(self) -> None:
+        # uuid + access_cb + flags must stay bound per characteristic; a
+        # swapped uuid (mutation C) breaks both cross-line matches, so the
+        # flags can no longer land on the wrong characteristic unnoticed.
+        self.assertRegex(self.source, RX_CHR_PIN)
+        self.assertRegex(self.source, TX_CHR_PIN)
+
     def test_reply_gate_drops_unencrypted_before_any_notification(self) -> None:
-        # otp_ble_reply must check the link is encrypted before sending and
-        # stay silent otherwise; the single notify call site must sit after
-        # that gate in the file (contract 2.3).
+        # The gate must be the whole sentence -- re-check encryption and
+        # refuse to send -- and no notification/indication may leave the
+        # device outside of it: exactly one send call site in the file, after
+        # the gate (contract 2.3; mutations A/M4a remove the refusal,
+        # D/M4b add or move a send around the gate).
+        self.assertRegex(self.source, GATE_SENTENCE_PIN)
         body = function_body(self.source, "otp_ble_reply")
-        self.assertIn("ble_gap_conn_find(s_conn_handle, &desc)", body)
-        self.assertIn("!desc.sec_state.encrypted", body)
         self.assertIn("reply dropped: link not encrypted", body)
+        total_calls = sum(self.source.count(pin) for pin in NOTIFY_CALL_PINS)
+        self.assertEqual(total_calls, 1)
         gate = self.source.index("reply dropped: link not encrypted")
         notify = self.source.index("ble_gatts_notify_custom(")
         self.assertLess(gate, notify)
-        self.assertEqual(self.source.count("ble_gatts_notify_custom("), 1)
+
+    def test_rx_gate_checks_encryption_too(self) -> None:
+        # rx_access must refuse on "no connection OR not encrypted" in a
+        # single condition; dropping the encryption half (mutation B) would
+        # accept unencrypted writes from bonded-looking peers.
+        body = function_body(self.source, "rx_access")
+        self.assertIn("if (fd != 0 || !desc.sec_state.encrypted) {", body)
+
+    def test_reply_uses_connection_generation_snapshot(self) -> None:
+        # Review p1 finding 5: gate and sends must talk about the same
+        # connection. otp_ble_reply snapshots handle + generation once at
+        # entry, and EVERY send (chunk send and newline fallback alike) must
+        # be preceded by a fresh reply_link_valid() re-check of that snapshot
+        # (mutations F/H).
+        body = function_body(self.source, "otp_ble_reply")
+        self.assertIn("const int conn_handle = s_conn_handle;", body)
+        self.assertIn("const uint32_t conn_gen = s_conn_gen;", body)
+        sends = [match.start() for match in
+                 re.finditer(r"send_one_notification\(", body)]
+        self.assertEqual(len(sends), 2)
+        checks = [match.start() for match in
+                  re.finditer(r"reply_link_valid\(conn_handle, conn_gen\)", body)]
+        self.assertEqual(len(checks), 3)  # entry gate + one re-check per send
+        lower = 0
+        for send_at in sends:
+            preceding = [at for at in checks if lower < at < send_at]
+            self.assertTrue(
+                preceding,
+                "send call without a preceding generation/encryption re-check",
+            )
+            lower = send_at
+
+    def test_reply_link_valid_rechecks_generation_and_handle(self) -> None:
+        # The shared gate compares the generation snapshot, the handle
+        # snapshot and the live link encryption (mutation I drops any of the
+        # comparisons; the callers above rely on it before every send).
+        body = function_body(self.source, "reply_link_valid")
+        self.assertIn("if (s_conn_gen != conn_gen) return false;", body)
+        self.assertIn("if (s_conn_handle != conn_handle) return false;", body)
+        self.assertRegex(
+            body,
+            r"ble_gap_conn_find\(conn_handle, &desc\) == 0\s*"
+            r"&&\s*desc\.sec_state\.encrypted;",
+        )
+
+    def test_send_one_notification_uses_passed_handle(self) -> None:
+        # The single notify call site must use the snapshot handle handed in
+        # by otp_ble_reply, never re-read the global (mutation G).
+        body = function_body(self.source, "send_one_notification")
+        self.assertIn("ble_gatts_notify_custom(conn_handle, s_tx_handle, om)",
+                      body)
+        self.assertNotIn("s_conn_handle", body)
+
+    def test_connection_generation_bumps_at_lifecycle_points(self) -> None:
+        # The generation only moves where a connection can start or die:
+        # successful CONNECT, DISCONNECT, host reset, otp_ble_stop -- exactly
+        # these four bumps (mutation J removes one of them).
+        self.assertEqual(self.source.count("s_conn_gen++"), 4)
+        gap_body = function_body(self.source, "gap_event")
+        connect_branch = between(gap_body,
+                                 "case BLE_GAP_EVENT_CONNECT:",
+                                 "case BLE_GAP_EVENT_DISCONNECT:")
+        disconnect_branch = between(gap_body,
+                                    "case BLE_GAP_EVENT_DISCONNECT:",
+                                    "case BLE_GAP_EVENT_REPEAT_PAIRING:")
+        self.assertIn("s_conn_gen++", connect_branch)
+        self.assertIn("s_conn_gen++", disconnect_branch)
+        self.assertIn("s_conn_gen++", function_body(self.source, "on_reset"))
+        self.assertIn("s_conn_gen++", function_body(self.source, "otp_ble_stop"))
 
     def test_security_params_are_explicit_in_start(self) -> None:
         # Just Works stays (no MITM), but bonding, key distribution and the
@@ -134,9 +283,10 @@ class OtpBleSecurityPinsTest(unittest.TestCase):
 
     def test_sdkconfig_pins_nimble_security_defaults(self) -> None:
         # Bond quota, persistence, SM and SC must be explicit in defaults, not
-        # only in the generated sdkconfig (contract 2.6).
+        # only in the generated sdkconfig (contract 2.6). Anchored ^KEY=value$
+        # so prefix values (mutation E: =30) or trailing text cannot pass.
         for line in SDKCONFIG_PINS:
-            self.assertIn(line, self.sdkconfig)
+            self.assertRegex(self.sdkconfig, rf"(?m)^{re.escape(line)}$")
 
     def test_logging_stays_within_info_warn_error(self) -> None:
         # DEBUG/VERBOSE log levels can print key material; only I/W/E are
