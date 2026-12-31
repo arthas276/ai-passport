@@ -401,11 +401,11 @@ bool otp_ble_reply(const char *text)
     }
     /* 一条通知最多携带 MTU-3 字节；MTU 尚未协商完成时按默认 23 算。
      * 超长应答（逐行 LIST/EXPORT）拆成连续多条等长通知发送，USB 路径不受影响。
-     * 单条通知失败（mbuf 不足或协议栈忙）延时 10 毫秒重试，最多 5 次；每次
-     * 发送前用入口的快照重新核对代次与加密，连接失效就不再重试。仍失败就放
-     * 弃本段剩余内容，并补发一个换行（最多 3 次、每次间隔 10 毫秒），让接收
-     * 端拿到一条不完整的行，而不是把下一条应答拼进残行（EXPORT 行被拼接会把
-     * 密钥读错）。 */
+     * 单条通知失败（mbuf 不足或协议栈忙）延时 10 毫秒重试，最多 5 次；重试
+     * 先延时再核对再发送，核对结果紧邻发送、不被重试间隔滞后，连接失效就
+     * 不再重试。仍失败就放弃本段剩余内容，并补发一个换行（最多 3 次、每次
+     * 间隔 10 毫秒），让接收端拿到一条不完整的行，而不是把下一条应答拼进
+     * 残行（EXPORT 行被拼接会把密钥读错）。 */
     uint16_t mtu = ble_att_mtu(conn_handle);
     if (mtu < 23u) mtu = 23u;
     size_t chunk_max = (size_t)mtu - 3u;
@@ -416,8 +416,10 @@ bool otp_ble_reply(const char *text)
         if (n > chunk_max) n = chunk_max;
         bool sent = false;
         for (unsigned attempt = 0u; attempt <= 5u && !sent; ++attempt) {
-            if (!reply_link_valid(conn_handle, conn_gen)) break; /* 发送途中断开:不再重试 */
+            /* 先延时再核对:核对结果若隔着重试间隔再用,拆链/句柄复用可能
+             * 正好落在这 10 毫秒里,核对就白做了。 */
             if (attempt > 0u) vTaskDelay(pdMS_TO_TICKS(10));
+            if (!reply_link_valid(conn_handle, conn_gen)) break; /* 发送途中断开:不再重试 */
             sent = send_one_notification(conn_handle, text + off, n);
         }
         if (!sent) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static pins for the v1.8 BLE hardening contract in main/otp_ble.c.
+r"""Static pins for the v1.8 BLE hardening contract in main/otp_ble.c.
 
 otp_ble.c is firmware-only (no NimBLE host on the build machine), so these
 pins hold the security contract at source level: encrypted-only TX
@@ -41,6 +41,23 @@ into copies of main/otp_ble.c / sdkconfig.defaults outside the checkout.
 | H   | per-send reply_link_valid re-check removed (chunk/newline path) | test_reply_uses_connection_generation_snapshot |
 | I   | reply_link_valid drops the generation comparison                | test_reply_link_valid_rechecks_generation_and_handle |
 | J   | one s_conn_gen++ removed (CONNECT/DISCONNECT/on_reset/stop)     | test_connection_generation_bumps_at_lifecycle_points |
+| D1  | un-gated ble_gattc_notify added before the gate                 | test_reply_gate_drops_unencrypted_before_any_notification |
+| D2  | un-gated ble_gattc_notify_custom added before the gate          | test_reply_gate_drops_unencrypted_before_any_notification |
+| D3  | un-gated ble_gattc_indicate added before the gate               | test_reply_gate_drops_unencrypted_before_any_notification |
+| D4  | un-gated ble_gattc_indicate_custom added before the gate        | test_reply_gate_drops_unencrypted_before_any_notification |
+| K   | retry delay moved back between the check and the send           | test_reply_uses_connection_generation_snapshot |
+| L   | `volatile` dropped from the s_conn_gen declaration              | test_conn_gen_is_volatile |
+| N1  | DISCONNECT-branch host stack hwm log deleted                    | test_host_stack_watermark_logs_pinned |
+| N2  | host_task host stack hwm log (after nimble_port_run) deleted    | test_host_stack_watermark_logs_pinned |
+| N3  | host_task hwm log moved before nimble_port_run()                | test_host_stack_watermark_logs_pinned |
+
+The send-call census (mutations D/D1-D4) counts one regex over BOTH NimBLE
+families, `ble_gatt[sc]_(notify|indicate)[a-z_]*\(`: IDF 5.5.3's
+host/ble_gatt.h exports ble_gatts_{notify,notify_custom,notify_multiple_custom,
+indicate,indicate_custom} and the client aliases ble_gattc_{notify,
+notify_custom,indicate,indicate_custom}, where ble_gattc_notify_custom
+forwards straight to ble_gatts_notify_custom -- naming a client alias
+before the gate used to escape the old name-list census.
 """
 
 from pathlib import Path
@@ -102,14 +119,19 @@ GATE_SENTENCE_PIN = (
     r"\s*ESP_LOGW\(TAG, \"reply dropped: link not encrypted\"\);"
     r"\s*return false;\s*\}"
 )
-# Every NimBLE call that can push bytes to the peer. Exactly one call site
-# may exist in the file and it must sit after the gate (mutations D/M4b).
-NOTIFY_CALL_PINS = (
-    "ble_gatts_notify(",
-    "ble_gatts_notify_custom(",
-    "ble_gatts_notify_multiple_custom(",
-    "ble_gatts_indicate(",
-    "ble_gatts_indicate_custom(",
+# Every NimBLE call that can push bytes to the peer, counted by one regex
+# over both families (server ble_gatts_* and client ble_gattc_* aliases;
+# mutations D/D1-D4). Exactly one call site may exist in the file and it
+# must sit after the gate.
+SEND_CALL_PIN = re.compile(r"ble_gatt[sc]_(notify|indicate)[a-z_]*\(")
+# Retry order in the chunk loop: delay first, then the re-check, then the
+# send -- the check must be the statement immediately before the send, so
+# its verdict is never stale by the 10 ms retry interval (mutation K).
+RETRY_ORDER_PIN = re.compile(
+    r"if \(attempt > 0u\) vTaskDelay\(pdMS_TO_TICKS\(10\)\);\s*"
+    r"if \(!reply_link_valid\(conn_handle, conn_gen\)\) break;"
+    r"(?: /\*[^*]*\*/)?\s*"
+    r"sent = send_one_notification\(conn_handle, text \+ off, n\);"
 )
 SDKCONFIG_PINS = (
     "CONFIG_BT_NIMBLE_MAX_BONDS=3",
@@ -153,17 +175,18 @@ class OtpBleSecurityPinsTest(unittest.TestCase):
     def test_reply_gate_drops_unencrypted_before_any_notification(self) -> None:
         # The gate must be the whole sentence -- re-check encryption and
         # refuse to send -- and no notification/indication may leave the
-        # device outside of it: exactly one send call site in the file, after
-        # the gate (contract 2.3; mutations A/M4a remove the refusal,
-        # D/M4b add or move a send around the gate).
+        # device outside of it: exactly one ble_gatts_*/ble_gattc_* send
+        # call site in the file, after the gate (contract 2.3; mutations
+        # A/M4a remove the refusal, D/D1-D4/M4b add or move a send around
+        # the gate).
         self.assertRegex(self.source, GATE_SENTENCE_PIN)
         body = function_body(self.source, "otp_ble_reply")
         self.assertIn("reply dropped: link not encrypted", body)
-        total_calls = sum(self.source.count(pin) for pin in NOTIFY_CALL_PINS)
+        total_calls = len(SEND_CALL_PIN.findall(self.source))
         self.assertEqual(total_calls, 1)
         gate = self.source.index("reply dropped: link not encrypted")
-        notify = self.source.index("ble_gatts_notify_custom(")
-        self.assertLess(gate, notify)
+        send_at = SEND_CALL_PIN.search(self.source).start()
+        self.assertLess(gate, send_at)
 
     def test_rx_gate_checks_encryption_too(self) -> None:
         # rx_access must refuse on "no connection OR not encrypted" in a
@@ -195,6 +218,10 @@ class OtpBleSecurityPinsTest(unittest.TestCase):
                 "send call without a preceding generation/encryption re-check",
             )
             lower = send_at
+        # The chunk retry delay sits BEFORE the re-check, never between the
+        # check and the send: a check whose verdict is reused 10 ms later is
+        # stale (review p2 finding 6, mutation K).
+        self.assertRegex(body, RETRY_ORDER_PIN)
 
     def test_reply_link_valid_rechecks_generation_and_handle(self) -> None:
         # The shared gate compares the generation snapshot, the handle
@@ -233,6 +260,38 @@ class OtpBleSecurityPinsTest(unittest.TestCase):
         self.assertIn("s_conn_gen++", disconnect_branch)
         self.assertIn("s_conn_gen++", function_body(self.source, "on_reset"))
         self.assertIn("s_conn_gen++", function_body(self.source, "otp_ble_stop"))
+
+    def test_conn_gen_is_volatile(self) -> None:
+        # s_conn_gen is written from NimBLE callbacks (host task) and read by
+        # the link task in otp_ble_reply; without volatile (mutation L) the
+        # compiler may cache a stale read and an in-flight send survives a
+        # disconnect/reconnect that already happened.
+        self.assertIn("static volatile uint32_t s_conn_gen;", self.source)
+
+    def test_host_stack_watermark_logs_pinned(self) -> None:
+        # Both host-task stack watermark logs must exist (review p2 finding
+        # 6, mutations N1/N2): the NimBLE host task runs pairing, bonding and
+        # NVS writes, so its worst-case high-water mark is the evidence for
+        # the on-device acceptance run.
+        hwm_log = (r'ESP_LOGI\(TAG, "host stack hwm bytes: %u",\s*'
+                   r"\(unsigned\)\(uxTaskGetStackHighWaterMark\(NULL\) \* "
+                   r"sizeof\(StackType_t\)\)\);")
+        self.assertEqual(self.source.count("uxTaskGetStackHighWaterMark(NULL)"),
+                         2)
+        gap_body = function_body(self.source, "gap_event")
+        disconnect_branch = between(gap_body,
+                                    "case BLE_GAP_EVENT_DISCONNECT:",
+                                    "case BLE_GAP_EVENT_REPEAT_PAIRING:")
+        self.assertRegex(disconnect_branch, hwm_log)
+        host_task = function_body(self.source, "host_task")
+        self.assertRegex(host_task, hwm_log)
+        # The host_task log must stay after nimble_port_run() returns: it
+        # then covers the whole on-air window, worst case included
+        # (mutation N3 moves it back before the run loop).
+        self.assertLess(
+            host_task.index("nimble_port_run();"),
+            host_task.index('ESP_LOGI(TAG, "host stack hwm bytes: %u",'),
+        )
 
     def test_security_params_are_explicit_in_start(self) -> None:
         # Just Works stays (no MITM), but bonding, key distribution and the
