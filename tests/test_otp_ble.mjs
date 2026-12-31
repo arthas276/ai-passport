@@ -98,6 +98,28 @@
 //     serial disconnect window keeps both connect buttons disabled showing
 //     「正在断开…」 (serialClosing, reset in a try/finally) until the port
 //     is closed
+//   - review p2 §1 (R1/R1b/R1c/R2): an eventless failure (gatt.connect()
+//     rejected, or a hung flow aborted by the watchdog) leaves connGen
+//     untouched, so the dirty userAbortGen would carry into the NEXT flow
+//     and swallow the pre-subscription drop guidance (and on windows skip
+//     the first-refusal guidance, leaving the page stuck at 连接中…) —
+//     bleConnect clears userAbortGen at its entry, and these regressions
+//     pin that the next flow's guidance/cleanup still work
+//   - review p2 §2 (T-a1/T-a2/T-a3): the watchdog abort action itself is
+//     covered for gatt.connect / getPrimaryService / getCharacteristic
+//     hangs (the only mechanism that can abort them — the subscription has
+//     not started), each counted, torn down, buttons recovered, no
+//     forgotten-pairing wording; a stickyConnected stack (gatt.connected
+//     stays true across disconnect until the async teardown) exercises the
+//     windows user-abort branch inside subscribeTx (review p2 §7 W9)
+//   - review p2 §4 (R3): a v1.7 pairing-retry that outlives the connection
+//     re-checks connected/linkReady after the sendRetryMs wait and exits
+//     quietly (no second → line, no TypeError-style 发送失败, busy released
+//     in a finally)
+//   - review p2 §8 (R7): the serial read-loop tail also raises serialClosing
+//     for its (possibly 1 s hung) teardown window, so a user 断开数据线
+//     click inside the window is absorbed at the serialDisconnect entry —
+//     one 已断开, one RTS/DTR/close set
 //   - structure: the page source contains no confirm( / alert( /
 //     innerHTML anywhere, the hint bar carries the ms-settings link and the
 //     go button, and the serial button sits before the bluetooth button
@@ -358,6 +380,12 @@ function makeHarness(opts = {}) {
   // rejected gatt.connect, or the catch cleanup after one) fires nothing:
   // Chrome only fires the event once a connection is actually lost.
   const asyncDisconnect = !!opts.asyncDisconnect;
+  // stickyConnected models a stack that tears the link down asynchronously:
+  // gatt.connected stays true after gatt.disconnect() until the event fires
+  // on the next host timer tick (real Chrome keeps the property true for a
+  // moment; the page's windows user-abort branch inside subscribeTx only
+  // runs on such stacks).
+  const stickyConnected = !!opts.stickyConnected;
   // gattConnectError makes gatt.connect() reject with that name (a refused
   // or failing link-layer connect, before any service is discovered).
   let gattConnectError = opts.connectError || null;
@@ -377,9 +405,18 @@ function makeHarness(opts = {}) {
       },
       disconnect: () => {
         const was = deviceStub.gatt.connected;
+        if (!was) return;
+        if (stickyConnected) {
+          setTimeout(() => {
+            deviceStub.gatt.connected = false;
+            const f = listeners.get("gattserverdisconnected");
+            if (f) f();
+          }, 0);
+          return;
+        }
         deviceStub.gatt.connected = false;
         const f = listeners.get("gattserverdisconnected");
-        if (!f || !was) return;
+        if (!f) return;
         if (asyncDisconnect) setTimeout(f, 0);
         else f();
       },
@@ -955,6 +992,137 @@ await test("gatt.connect() rejecting counts as failures; no forgotten-pairing wo
   eq("counter cleared by the success", h.run("connFails"), 0);
 });
 
+// ---------- 复审 p2 §1: 没有断开事件的失败留下 userAbortGen 脏值 ----------
+// gatt.connect() 直接被拒、或悬死流程被看门狗中止：从未连上，Chrome 不
+// 发断开事件，connGen 不自增，而失败收尾在 catch 里记了 userAbortGen =
+// gen——脏的 userAbortGen === connGen 会留到下一次流程：下一次订阅前被
+// 对端拆链被当成页面主动拆链（吞掉「忘记配对」指引）；Windows 上首次
+// 被拒走 userAbortGen 的提前返回分支（无日志、指引条不出现、页面卡在
+// 「连接中…」）。修法：bleConnect() 入口 userAbortGen = null（能走到说
+// 明 device 为空、旧流程的断开事件都已到齐）。
+
+await test("R1 (windows): after an eventless failure (gatt.connect() rejection) the NEXT flow's pre-subscription peer drop still gives the forgotten-pairing guidance", async () => {
+  const h = makeHarness({ userAgent: WIN_UA, encryptedAfter: Infinity });
+  h.setGattConnectError("NetworkError");
+  await h.connect();   // gate
+  await h.go();        // flow A: requestDevice ok, gatt.connect() rejects -> no disconnect event
+  ok("flow A: failure logged",
+     h.logText().some(s => s.includes("连接失败")));
+  eq("flow A: connGen unchanged (no disconnect event)", h.run("connGen"), 0);
+  eq("flow A: userAbortGen left at the flow's gen (dirty)", h.run("userAbortGen"), 0);
+
+  h.setGattConnectError(null);
+  h.pendSubscribe();
+  const conn = h.go();   // flow B: bleConnect clears userAbortGen at the entry
+  await sleep(20);
+  h.deviceStub.gatt.disconnect();   // peer drop before linkReady
+  h.releaseSubscribe(true);
+  await conn;
+  ok("flow B: the forgotten-pairing guidance is NOT swallowed by the dirty flag",
+     h.logText().some(s => s.includes("连接刚建立就断开") &&
+                         s.includes("忘记这台电脑的配对")),
+     h.logText().join("\n"));
+  eq("flow B: state reset", h.el("state").textContent, "未连接");
+  eq("flow B: device cleared", h.run("device"), null);
+});
+
+await test("R1b (windows): after a watchdog abort of a hung gatt.connect() (no disconnect event) the NEXT flow's peer-drop guidance still appears", async () => {
+  const h = makeHarness({ userAgent: WIN_UA, encryptedAfter: Infinity });
+  h.run("HANDSHAKE.timeoutMs = 40; PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000");
+  await h.connect();   // gate
+  const origConnect = h.deviceStub.gatt.connect;
+  h.deviceStub.gatt.connect = () => new Promise(() => {});   // hangs forever
+  await h.go();        // flow A: watchdog aborts, never connected -> no disconnect event
+  ok("flow A: handshake timeout logged via the failure path",
+     h.logText().some(s => s.includes("连接失败") && s.includes("连接超时，请重试")));
+  eq("flow A: userAbortGen left dirty", h.run("userAbortGen"), 0);
+  h.deviceStub.gatt.connect = origConnect;
+  h.pendSubscribe();
+  const conn = h.go();   // flow B
+  await sleep(20);
+  h.deviceStub.gatt.disconnect();
+  h.releaseSubscribe(true);
+  await conn;
+  ok("flow B: the forgotten-pairing guidance is NOT swallowed",
+     h.logText().some(s => s.includes("连接刚建立就断开") &&
+                         s.includes("忘记这台电脑的配对")),
+     h.logText().join("\n"));
+  eq("flow B: state reset", h.el("state").textContent, "未连接");
+});
+
+await test("R1c (non-windows): after an eventless failure the NEXT flow's unpair guidance still appears", async () => {
+  const h = makeHarness({ encryptedAfter: Infinity });
+  h.run("PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000");
+  h.setGattConnectError("NetworkError");
+  await h.connect();   // flow A: connect rejected, no disconnect event
+  h.setGattConnectError(null);
+  h.pendSubscribe();
+  const conn = h.connect();   // flow B
+  await sleep(20);
+  h.deviceStub.gatt.disconnect();
+  h.releaseSubscribe(true);
+  await conn;
+  ok("flow B: the unpair guidance is NOT swallowed",
+     h.logText().some(s => s.includes("连接刚建立就断开") &&
+                         s.includes("取消 OTP-LINK 的配对")),
+     h.logText().join("\n"));
+  eq("state reset", h.el("state").textContent, "未连接");
+});
+
+await test("R2 (windows): after an eventless failure the next first refusal shows the pairing guidance and cleans up instead of sticking at 连接中…", async () => {
+  const h = makeHarness({ userAgent: WIN_UA, encryptedAfter: Infinity });
+  h.run("PAIRING.retryMs = 5; PAIRING.maxWaitMs = 5000");
+  h.setGattConnectError("NetworkError");
+  await h.connect();   // gate
+  await h.go();        // flow A: connect rejected, no disconnect event, userAbortGen dirty
+  h.setGattConnectError(null);
+  await h.go();        // flow B: same gen, first subscription refused (not paired)
+  eq("flow B: subscription attempted once", h.subAttempts(), 1);
+  ok("flow B: windows refusal guidance logged",
+     h.logText().some(s => s.includes("通知订阅被拒（链路未加密）") &&
+                         s.includes("Windows 无法从网页发起配对")),
+     h.logText().join("\n"));
+  ok("flow B: hint bar shown", !h.el("pair-hint").hidden);
+  eq("flow B: device cleared", h.run("device"), null);
+  eq("flow B: gatt disconnected by the cleanup", h.deviceStub.gatt.connected, false);
+  eq("flow B: state reset (not stuck at 连接中…)", h.el("state").textContent, "未连接");
+  eq("flow B: the refusal adds no failure (still the one from flow A)",
+     h.run("connFails"), 1);
+});
+
+// 复审 p2 §7 疑点 / §2 W9：真机上 gatt.connected 不一定随 disconnect()
+// 同步变假——此时订阅被拒的错误会带着 connected===true 落进流程，
+// Windows 的用户中止必须由 subscribeTx 里的 userAbortGen 分支挡住
+// （安静退出，不给指引、不置 pairWait），否则会打印「还没配对」指引。
+
+await test("windows: clicking 断开 while the first subscription is in flight on an async-teardown stack (gatt.connected stays true) exits through the user-abort branch quietly", async () => {
+  const h = makeHarness({ userAgent: WIN_UA, encryptedAfter: Infinity, stickyConnected: true });
+  h.run("PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000");
+  await h.connect();    // gate
+  h.pendSubscribe();    // 第一次订阅悬在飞行中
+  const conn = h.go();  // requestDevice → gatt 连接 → 订阅悬住
+  await sleep(20);
+  eq("state shows 连接中 while parked", h.el("state").textContent, "连接中…");
+  h.call('$("btn-connect").onclick()');   // 断开：sticky 桩上 connected 不会同步变假
+  h.releaseSubscribe(true);               // 被拒立刻落进流程（异步拆链还没跑）
+  await conn;
+  await h.sleep(10);                      // 异步拆链完成
+  ok("user-abort branch: no windows refusal guidance",
+     !h.logText().some(s => s.includes("通知订阅被拒") ||
+                         s.includes("Windows 无法从网页发起配对")));
+  ok("no 连接失败 on the quiet exit",
+     !h.logText().some(s => s.includes("连接失败")));
+  ok("no forgotten-pairing guidance",
+     !h.logText().some(s => s.includes("连接刚建立就断开")));
+  ok("hint bar stays hidden", h.el("pair-hint").hidden);
+  ok("disconnect announced by the async teardown",
+     h.logText().some(s => s === "已断开"));
+  eq("gatt torn down by then", h.deviceStub.gatt.connected, false);
+  eq("device cleared", h.run("device"), null);
+  eq("state reset", h.el("state").textContent, "未连接");
+  eq("pairWait left false", h.run("pairWait"), false);
+});
+
 // ---------- NotSupportedError / NotFoundError fail fast ----------
 
 await test("NotSupportedError / NotFoundError from startNotifications fail fast without waiting", async () => {
@@ -1035,6 +1203,32 @@ await test("v1.7 device: neutral success log without any encrypted-link claim; a
      h.logText().filter(s => s.includes("配对尚未完成，稍后重试一次")).length, 1);
 });
 
+// ---------- 复审 p2 §4: v1.7 重试等到了链路拆除之后 ----------
+// 首写报配对错误进入 sendRetryMs 等待后链路被拆（用户点断开、对端掉
+// 线）：等待结束后不能再对着已清空的 rx 重发（旧代码会打出第二条「→」
+// 和「发送失败: Cannot read properties of null」）。
+
+await test("R3: a v1.7 pairing-retry that outlives the connection stays quiet after 已断开 (no re-send, no TypeError-style 发送失败)", async () => {
+  const h = makeHarness();
+  h.run("PAIRING.sendRetryMs = 60");
+  await h.connect();
+  const pairErr = new Error("write failed: pairing is not completed");
+  h.queueWriteError(pairErr);
+  h.call('$("btn-time").onclick()');
+  await sleep(20);
+  ok("the retry was announced and waiting",
+     h.logText().some(s => s.includes("配对尚未完成，稍后重试一次")));
+  await h.connect();   // 用户在等待期内点「断开」
+  await h.drain();
+  eq("exactly one → line (the failed attempt; no re-send after the disconnect)",
+     h.logText().filter(s => s.startsWith("→ TIME ")).length, 1);
+  ok("no 发送失败 after the disconnect (the old code re-sent into the torn link)",
+     !h.logText().some(s => s.includes("发送失败")),
+     h.logText().join("\n"));
+  eq("busy released by the finally despite the early return", h.run("busy"), false);
+  eq("state reset", h.el("state").textContent, "未连接");
+});
+
 // ---------- review p1 §7: bluetooth handshake timeout ----------
 // 握手看门狗只管「requestDevice 返回 → 第一次订阅尝试出结果」这一段
 // （gatt 连接、服务/特征发现、第一次 startNotifications 任一卡死，到点
@@ -1076,6 +1270,68 @@ await test("handshake timeout (connect/discovery/first subscription hang): a fir
      !h.logText().some(s => s.includes("连接刚建立就断开")));
   ok("no pairing-wait timeout line on the abort path",
      !h.logText().some(s => s.includes("等待配对超时")));
+});
+
+// ---------- 复审 p2 §2: 看门狗中止动作的覆盖（连接/发现卡死） ----------
+// 上面用例只钉了「第一次订阅悬死」；这三条让 gatt.connect()、
+// getPrimaryService()、getCharacteristic() 分别悬死：中止动作只能由外
+// 层看门狗完成（订阅尝试还没开始，内部上界帮不上忙）。T-a2/T-a3 里
+// gatt 已连上，中止收尾要把它拆掉（catch 里不再以 connected 为前提的
+// disconnect 正是为此）；T-a1 从未连上，没有断开事件，也没有「已断开」。
+
+await test("T-a1: gatt.connect() hanging forever is aborted by the handshake watchdog (counted, torn down, buttons recover, no forgotten-pairing wording)", async () => {
+  const h = makeHarness();
+  h.run("HANDSHAKE.timeoutMs = 40; PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000");
+  h.deviceStub.gatt.connect = () => new Promise(() => {});
+  await h.connect();
+  ok("timeout via the failure path",
+     h.logText().some(s => s.includes("连接失败") && s.includes("连接超时，请重试")),
+     h.logText().join("\n"));
+  eq("counted as one failure", h.run("connFails"), 1);
+  eq("device cleared", h.run("device"), null);
+  eq("state reset", h.el("state").textContent, "未连接");
+  ok("connect button usable again", !h.el("btn-connect").disabled);
+  ok("no forgotten-pairing wording",
+     !h.logText().some(s => s.includes("连接刚建立就断开")));
+  eq("no 已断开 for a flow that never connected",
+     h.logText().some(s => s === "已断开"), false);
+});
+
+await test("T-a2: getPrimaryService() hanging forever is aborted by the watchdog (counted, gatt disconnected by the cleanup)", async () => {
+  const h = makeHarness();
+  h.run("HANDSHAKE.timeoutMs = 40; PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000");
+  h.deviceStub.gatt.connect = async () => {
+    h.deviceStub.gatt.connected = true;
+    return { getPrimaryService: () => new Promise(() => {}) };
+  };
+  await h.connect();
+  ok("timeout via the failure path",
+     h.logText().some(s => s.includes("连接失败") && s.includes("连接超时，请重试")),
+     h.logText().join("\n"));
+  eq("counted as one failure", h.run("connFails"), 1);
+  eq("gatt disconnected by the abort", h.deviceStub.gatt.connected, false);
+  eq("state reset", h.el("state").textContent, "未连接");
+  ok("no forgotten-pairing wording (the page ended the link)",
+     !h.logText().some(s => s.includes("连接刚建立就断开")));
+  eq("connGen bumped by the disconnect event", h.run("connGen"), 1);
+});
+
+await test("T-a3: getCharacteristic() hanging forever is aborted by the watchdog the same way", async () => {
+  const h = makeHarness();
+  h.run("HANDSHAKE.timeoutMs = 40; PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000");
+  const svc = { getCharacteristic: () => new Promise(() => {}) };
+  h.deviceStub.gatt.connect = async () => {
+    h.deviceStub.gatt.connected = true;
+    return { getPrimaryService: async () => svc };
+  };
+  await h.connect();
+  ok("timeout via the failure path",
+     h.logText().some(s => s.includes("连接失败") && s.includes("连接超时，请重试")),
+     h.logText().join("\n"));
+  eq("gatt disconnected by the abort", h.deviceStub.gatt.connected, false);
+  eq("state reset", h.el("state").textContent, "未连接");
+  ok("no forgotten-pairing wording",
+     !h.logText().some(s => s.includes("连接刚建立就断开")));
 });
 
 // ---------- 主会话决定：等待配对不受握手超时约束；每次尝试各有上界 ----------
@@ -1565,6 +1821,38 @@ await test("serial disconnect window: both connect buttons stay disabled showing
      JSON.stringify(h.serialOps()),
      JSON.stringify(["cancel", "readerRelease", "writerClose", "writerRelease",
                      "rts", "dtr", "close"]));
+});
+
+// ---------- 复审 p2 §8: 被动掉线的收尾窗口与用户断开撞车 ----------
+// 读循环的收尾也要置 serialClosing：writer.close 卡满 1 秒上限期间，用
+// 户点「断开数据线」若不挡住会双重收尾（两条「已断开」、两组放线/关
+// 闭）。serialClosing 让 serialDisconnect 在入口直接返回，窗口结束由
+// try/finally 保证。
+
+await test("R7: a passive serial drop whose writer.close hangs does not double-teardown when the user clicks 断开数据线 inside the closing window (one 已断开, one RTS/DTR/close set)", async () => {
+  const h = makeHarness();
+  await h.connectSerial();
+  h.pendWriterClose();
+  h.serialDrop();   // 读循环收尾：占住 closing 窗口，writer.close 卡满 1 秒上限
+  await sleep(20);
+  eq("state shows 正在断开… during the passive teardown window",
+     h.el("state").textContent, "正在断开…");
+  eq("serialClosing set by the read-loop tail", h.run("serialClosing"), true);
+  eq("serial button disabled while the tail closes", h.el("btn-serial").disabled, true);
+  eq("bluetooth button disabled while the tail closes", h.el("btn-connect").disabled, true);
+  await h.connectSerial();   // 用户在窗口内点「断开数据线」→ 入口直接返回
+  await h.drain();
+  await sleep(1200);   // 等 writer.close 的 1 秒上限走完、被动收尾结束
+  eq("exactly one 已断开 (the passive tail, not twice)",
+     h.logText().filter(s => s === "已断开").length, 1);
+  eq("exactly one teardown set, passive order (no cancel — the user click was absorbed)",
+     JSON.stringify(h.serialOps()),
+     JSON.stringify(["readerRelease", "writerClose", "writerRelease",
+                     "rts", "dtr", "close"]));
+  eq("serialClosing reset by the tail's finally", h.run("serialClosing"), false);
+  eq("state reset", h.el("state").textContent, "未连接");
+  eq("serial button back to 数据线连接", h.el("btn-serial").textContent, "数据线连接");
+  ok("bluetooth button usable again", !h.el("btn-connect").disabled);
 });
 
 // ---------- busy guard and disconnect reset ----------

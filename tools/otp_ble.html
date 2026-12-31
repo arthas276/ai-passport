@@ -415,8 +415,11 @@ async function subscribeTx(txChar, gen, suspendWatchdog) {
       log("通知订阅被拒（链路未加密）：" + (e && e.name ? e.name + ": " : "") +
           friendly(e) + "，等待配对…请在手机上完成配对（留意系统弹窗）", 1);
     } else if (Date.now() >= deadline) {
-      /* 总窗口到期：无论这一轮是被拒还是悬死，都按等待配对超时放弃 */
-      log("等待配对超时，请重试（等了 " + Math.round(PAIRING.maxWaitMs / 1000) +
+      /* 总窗口到期：无论这一轮是被拒还是悬死，都按等待配对超时放弃。
+       * 窗口只在一次尝试出结果后才检查，最坏墙钟约 60 + 30（悬死上界）
+       * 秒，所以打印实际等了多久，不照抄窗口值。 */
+      const waited = Math.round((Date.now() - (deadline - PAIRING.maxWaitMs)) / 1000);
+      log("等待配对超时，请重试（等了 " + waited +
           " 秒）。安卓：请留意并同意系统的配对提示；Windows：请先在系统蓝牙设置里" +
           "配对名为 OTP-LINK 的设备，再回到本页点连接。", 1);
       throw new Error("通知订阅未完成（等待配对超时）");
@@ -469,6 +472,14 @@ $("btn-bt-go").onclick = () => {
  * 与 btn-bt-go（两步确认的第二步）共用。调用方保证互斥（device 为空
  * 且没有进行中的 connecting 流程） */
 async function bleConnect() {
+  /* 新流程开始时清掉上一次流程留下的 userAbortGen：没有断开事件的失
+   * 败（gatt.connect 直接被拒、悬死流程被看门狗中止）不会触发
+   * onDisconnected，connGen 不自增，脏的 userAbortGen === connGen 会留
+   * 到下一次流程——下一次订阅前被拆链会被当成页面主动拆链（吞掉「忘记
+   * 配对」指引），Windows 上首次被拒还会走 userAbortGen 的提前返回分
+   * 支（无日志、页面卡在「连接中…」）。能走到这里说明 device 为空，
+   * 旧流程的断开事件（如果有）都已到齐，清掉是安全的。 */
+  userAbortGen = null;
   connecting = true;
   /* 本流程是否仍持有标志：在进入等待配对前提前解除后，finally 不再清，
    * 免得旧流程的收尾把新流程刚置位的标志抹掉 */
@@ -689,7 +700,17 @@ async function serialReadLoop(port) {
     }
   }
   if (serialPort === port) {
-    await closeSerialPort(port);
+    /* 被动掉线的收尾也要占住「正在断开…」窗口：writer.close 可能被卡
+     * 满 1 秒上限，期间用户点「断开数据线」若不挡住，会与这里双重收尾
+     * （两条「已断开」、两组放线/关闭）。serialClosing 同时让
+     * serialDisconnect 在入口直接返回。try/finally 保证窗口一定结束。 */
+    serialClosing = true;
+    setButtons();
+    try {
+      await closeSerialPort(port);
+    } finally {
+      serialClosing = false;
+    }
     handleDisconnected();
   }
 }
@@ -772,12 +793,16 @@ async function send(line) {
       if (!/pair/i.test(friendly(e)) || !connected() || !linkReady) throw e;
       log("配对尚未完成，稍后重试一次", 1);
       await new Promise(r => setTimeout(r, PAIRING.sendRetryMs));
+      /* 重试前的最后一道检查：等待期间链路断了（已断开、rx 已清）就
+       * 安静收尾，不再重发——重发只会对着空连接报 TypeError。 */
+      if (!connected() || !linkReady) return;
       await once();
     }
   } catch (e) {
     log("发送失败: " + friendly(e), 1);
+  } finally {
+    busy = false;   // 上面的提前返回也要释放 busy，放到 finally 里
   }
-  busy = false;
 }
 
 $("btn-time").onclick = () => send("TIME " + Math.floor(Date.now() / 1000));
