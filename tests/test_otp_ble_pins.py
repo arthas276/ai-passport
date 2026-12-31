@@ -50,6 +50,7 @@ into copies of main/otp_ble.c / sdkconfig.defaults outside the checkout.
 | N1  | DISCONNECT-branch host stack hwm log deleted                    | test_host_stack_watermark_logs_pinned |
 | N2  | host_task host stack hwm log (after nimble_port_run) deleted    | test_host_stack_watermark_logs_pinned |
 | N3  | host_task hwm log moved before nimble_port_run()                | test_host_stack_watermark_logs_pinned |
+| P   | link task stops BLE right after writing OK LINK CLOSE (no wait) | test_close_banner_is_sent_before_the_link_goes_down |
 
 The send-call census (mutations D/D1-D4) counts one regex over BOTH NimBLE
 families, `ble_gatt[sc]_(notify|indicate)[a-z_]*\(`: IDF 5.5.3's
@@ -140,6 +141,17 @@ SDKCONFIG_PINS = (
     "CONFIG_BT_NIMBLE_SECURITY_ENABLE=y",
     "CONFIG_BT_NIMBLE_SM_SC=y",
 )
+# Leaving the link page must first let the OK LINK CLOSE notification reach
+# the peer: the banner write, then a wait while BLE is still connected, and
+# only then otp_ble_stop (mutation P; on device 2026-12-31 the banner was
+# queued and the link terminated in the same millisecond, so Windows never
+# received it).
+CLOSE_BANNER_PIN = re.compile(
+    r'link_write\("OK LINK CLOSE\\n"\);\s*(?:/\*.*?\*/\s*)?'
+    r"if \(otp_ble_ready\(\)\) vTaskDelay\(pdMS_TO_TICKS\(200\)\);\s*"
+    r"otp_ble_stop\(\);",
+    re.DOTALL,
+)
 
 
 class OtpBleSecurityPinsTest(unittest.TestCase):
@@ -147,6 +159,7 @@ class OtpBleSecurityPinsTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.source = read("main/otp_ble.c")
         cls.sdkconfig = read("sdkconfig.defaults")
+        cls.app = read("main/otp_app.c")
 
     def test_tx_flags_require_encrypted_subscription(self) -> None:
         # Unencrypted hosts must be refused by the stack when subscribing so
@@ -353,6 +366,12 @@ class OtpBleSecurityPinsTest(unittest.TestCase):
         self.assertNotIn("ESP_LOG_DEBUG", self.source)
         levels = set(re.findall(r"ESP_LOG[A-Z]+", self.source))
         self.assertEqual(levels - {"ESP_LOGI", "ESP_LOGW", "ESP_LOGE"}, set())
+
+    def test_close_banner_is_sent_before_the_link_goes_down(self) -> None:
+        # The link task writes OK LINK CLOSE, waits while BLE is connected so
+        # the notification is actually transmitted, then stops the link.
+        body = function_body(self.app, "link_task")
+        self.assertRegex(body, CLOSE_BANNER_PIN)
 
 
 if __name__ == "__main__":

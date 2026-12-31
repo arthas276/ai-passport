@@ -1083,6 +1083,10 @@ static void link_task(void *arg) {
         }
     }
     link_write("OK LINK CLOSE\n");
+    /* 蓝牙还连着时给这条横幅留出送达时间:通知只是排进了发送队列,紧接着拆链
+     * 对端就收不到它(2026-12-31 真机:Windows 上只见断开、不见横幅)。数据线
+     * 不经过协议栈,不需要等。 */
+    if (otp_ble_ready()) vTaskDelay(pdMS_TO_TICKS(200));
     otp_ble_stop();
     ESP_LOGI(TAG, "stack hwm bytes: link=%u keys=%u",
              (unsigned)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t)),
