@@ -64,6 +64,40 @@
 //     transport down; OK LINK OPEN only logs on bluetooth (readiness comes
 //     from the subscription) and re-arms the serial link while the port
 //     stays open
+//   - review p1 §1: leaving the online page on the device sends CLOSE and
+//     then tears the link down, so the disconnect event arrives right after
+//     CLOSE; the guidance decision uses subscribedOnce (「本次连接订阅成
+//     功过」, set only by a successful subscription, cleared only by
+//     handleDisconnected) instead of linkReady, so a normal page exit only
+//     logs the leaving and disconnected lines and never the forgotten-
+//     pairing guidance (async disconnect delivery, like real browsers)
+//   - review p1 §4: an aborted/dead generation can no longer log a refusal
+//     or leave pairWait set — the subscribeTx catch exits on a stale
+//     generation / disconnected gatt before anything else; a windows peer
+//     drop with the subscription in flight yields exactly one guidance line
+//   - review p1 §3: the success log is neutral (「可以发送指令」, no
+//     encrypted-link claim anywhere in the source), a v1.7 device that
+//     accepts an unencrypted subscription connects normally, and a first
+//     write rejected with a pairing error is retried once after
+//     PAIRING.sendRetryMs
+//   - review p1 §7 (+ main-session decision): the 30 s handshake timeout
+//     covers requestDevice-return → first subscription attempt outcome
+//     (gatt connect / service discovery / first startNotifications hang →
+//     aborted with 「连接超时，请重试」, counted toward the recovery hint,
+//     buttons recovered, no forgotten-pairing wording); once the first
+//     attempt is refused and the non-windows page enters the pairing wait
+//     the watchdog is suspended and the wait loop's own PAIRING.maxWaitMs
+//     window governs — pairing completing well past the handshake mark
+//     still connects without any timeout log, and the window expiring gives
+//     「等待配对超时，请重试」 with one failure counted and no
+//     forgotten-pairing wording; every subscription attempt (first and each
+//     retry) also carries the same 30 s per-attempt bound via Promise.race —
+//     a hung retry counts as this round refused, logs 「订阅无响应，继续等
+//     待配对…」 and keeps waiting, so the page never sticks on a hung
+//     attempt (late settles are blocked by the generation checks); the
+//     serial disconnect window keeps both connect buttons disabled showing
+//     「正在断开…」 (serialClosing, reset in a try/finally) until the port
+//     is closed
 //   - structure: the page source contains no confirm( / alert( /
 //     innerHTML anywhere, the hint bar carries the ms-settings link and the
 //     go button, and the serial button sits before the bluetooth button
@@ -248,12 +282,17 @@ function makeHarness(opts = {}) {
   // so a test can observe the busy window between the write starting and
   // finishing. The delay uses the host timer and is not recorded in waits.
   const writeDelayMs = opts.writeDelayMs || 0;
+  // writeErrors is a queue: each queued error makes the next RX writeValue
+  // attempt throw before recording anything (no chunk length, no partial
+  // line), modelling a v1.7 pairing-not-completed rejection mid-command.
+  const writeErrors = [];
   // each complete line written to the RX characteristic pops one queued
   // reply and feeds it back through the TX notification path; during the
   // pairing wait the page never writes, so any line here is a real command.
   // writeChunks records every writeValue byte length (20-byte chunking).
   const rxChar = {
     writeValue: async bytes => {
+      if (writeErrors.length) throw writeErrors.shift();
       if (writeDelayMs) await new Promise(r => setTimeout(r, writeDelayMs));
       writeChunks.push(bytes.length);
       writeSide += sideDecoder.decode(bytes, { stream: true });
@@ -270,6 +309,12 @@ function makeHarness(opts = {}) {
   // detach the page state before the attempt settles; releaseSubscribe
   // (reject) rejects it with the NetworkError an unpaired central sees.
   let holdSub = false, parkedSub = null;
+  // hangAttempts (opt) — attempt numbers (1-based) whose startNotifications
+  // parks FOREVER (never settles, never rejects): a hung subscription the
+  // page must survive via its per-attempt bound; the parked promise leaks
+  // exactly like a real hung call, and any late settle must be blocked by
+  // the page's generation checks.
+  const hangAttempts = new Set(opts.hangAttempts || []);
   const subAttempt = async () => {
     if (subError) {
       const e = new Error("notifications not available for this characteristic");
@@ -285,6 +330,7 @@ function makeHarness(opts = {}) {
   const txChar = {
     startNotifications: () => {
       subAttempts++;
+      if (hangAttempts.has(subAttempts)) return new Promise(() => {});
       if (holdSub) {
         return new Promise((res, rej) => { parkedSub = { res, rej }; });
       }
@@ -306,16 +352,36 @@ function makeHarness(opts = {}) {
     },
   };
   const listeners = new Map();
+  // asyncDisconnect delivers gattserverdisconnected on the next host timer
+  // tick the way real browsers do, instead of synchronously inside
+  // gatt.disconnect(). A gatt.disconnect() while never connected (a
+  // rejected gatt.connect, or the catch cleanup after one) fires nothing:
+  // Chrome only fires the event once a connection is actually lost.
+  const asyncDisconnect = !!opts.asyncDisconnect;
+  // gattConnectError makes gatt.connect() reject with that name (a refused
+  // or failing link-layer connect, before any service is discovered).
+  let gattConnectError = opts.connectError || null;
   const deviceStub = {
     name: "OTP-LINK",
     addEventListener: (t, f) => listeners.set(t, f),
     gatt: {
       connected: false,
-      connect: async () => { deviceStub.gatt.connected = true; return serverStub; },
+      connect: async () => {
+        if (gattConnectError) {
+          const e = new Error("GATT connect failed: " + gattConnectError);
+          e.name = gattConnectError;
+          throw e;
+        }
+        deviceStub.gatt.connected = true;
+        return serverStub;
+      },
       disconnect: () => {
+        const was = deviceStub.gatt.connected;
         deviceStub.gatt.connected = false;
         const f = listeners.get("gattserverdisconnected");
-        if (f) f();
+        if (!f || !was) return;
+        if (asyncDisconnect) setTimeout(f, 0);
+        else f();
       },
     },
   };
@@ -379,6 +445,8 @@ function makeHarness(opts = {}) {
     },
     setSvcError: e => { svcError = e; },
     setReqError: e => { reqError = e; },
+    setGattConnectError: e => { gattConnectError = e; },
+    queueWriteError: e => { writeErrors.push(e); },
     drain: async () => {
       for (let i = 0; i < 400 && run("busy"); i++) await sleep(5);
       await sleep(5);
@@ -486,7 +554,9 @@ await test("non-windows: first click starts requestDevice synchronously, subscri
 
 await test("pairing wait: refusal logged with the pairing hint, nothing written, retried, then recovers", async () => {
   const h = makeHarness({ encryptedAfter: 2 });   // first 2 attempts reject
-  h.run("PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000");
+  // HANDSHAKE.timeoutMs 显式写进期望：看门狗在 requestDevice 返回时就
+  // 计时（本用例 15ms 内订阅成功，到不了点，finally 里清除，但已记录）
+  h.run("PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000; HANDSHAKE.timeoutMs = 30000");
   await h.connect();
   ok("refusal logged with the pairing hint",
      h.logText().some(s => s.includes("通知订阅被拒（链路未加密）") &&
@@ -496,8 +566,9 @@ await test("pairing wait: refusal logged with the pairing hint, nothing written,
   eq("subscription attempted 2+1 times", h.subAttempts(), 3);
   eq("no bytes written to RX during the pairing wait",
      JSON.stringify(h.written()), JSON.stringify([]));
-  eq("each rejection waits one retryMs, the first one included",
-     JSON.stringify(h.waits()), JSON.stringify([5, 5]));
+  eq("each rejection waits one retryMs, the first one included (the schedule is: watchdog arming, then per attempt its 30 s bound timer, then the retryMs sleep)",
+     JSON.stringify(h.waits()),
+     JSON.stringify([30000, 30000, 5, 30000, 5, 30000]));
   ok("retries logged", h.logText().some(s => s.includes("通知订阅重试第 1 次")));
   eq("state back to 已连接 after recovery", h.el("state").textContent, "已连接");
   h.auto("OK LIST 0\n");
@@ -696,6 +767,16 @@ await test("windows: a peer drop before linkReady gives the forgotten-pairing gu
   ok("abandoned flow exits quietly", !h.logText().some(s => s.startsWith("连接失败")));
   ok("no timeout guidance after the drop",
      !h.logText().some(s => s.includes("等待配对超时")));
+  // 审查 p1 §4：被拒错误落进已作废的代次后必须安静退出——只留断开分支
+  // 这一条指引，不得再补「通知订阅被拒…Windows 无法从网页发起配对」，
+  // pairWait 也不得残留
+  eq("exactly one guidance line for the whole sequence",
+     h.logText().filter(s => s.includes("连接刚建立就断开")).length, 1);
+  ok("no refusal log from the dead generation",
+     !h.logText().some(s => s.includes("通知订阅被拒")));
+  ok("no windows re-pair hint from the dead generation",
+     !h.logText().some(s => s.includes("Windows 无法从网页发起配对")));
+  eq("pairWait left false after the drop", h.run("pairWait"), false);
   eq("state reset by the drop", h.el("state").textContent, "未连接");
   eq("device cleared by the drop", h.run("device"), null);
 });
@@ -735,6 +816,76 @@ await test("a drop after linkReady only announces 已断开", async () => {
   eq("action buttons disabled after the drop", h.el("btn-list").disabled, true);
 });
 
+// ---------- review p1 §1: a normal page exit must not read as forgotten pairing ----------
+// 固件在设备离开联机页时先发 OK LINK CLOSE 再拆链（main/otp_app.c 的
+// link_task），所以 CLOSE 先把 linkReady 清掉，断开事件紧随其后到达。
+// 指引判据是 subscribedOnce（「本次连接订阅成功过」，只在订阅成功时置
+// 位、只在 handleDisconnected 里清），不能用 linkReady——否则最常见的
+// 「在设备上退出联机页」收尾每次都会被误报成「忘记配对」。
+
+await test("device leaves the online page then drops the link: only the leaving and disconnected lines, no forgotten-pairing guidance", async () => {
+  // 断开事件走异步派发（asyncDisconnect），贴近真机上事件晚于 CLOSE 到达
+  const h = makeHarness({ asyncDisconnect: true });
+  await h.connect();
+  eq("subscribedOnce set by the successful subscription",
+     h.run("subscribedOnce"), true);
+
+  h.inject("OK LINK CLOSE\n");   // 设备离开联机页：CLOSE 先到
+  await h.drain();
+  ok("CLOSE logged as leaving the online page",
+     h.logText().some(s => s.includes("设备已离开联机页")));
+  eq("linkReady cleared by CLOSE", h.run("linkReady"), false);
+  eq("subscribedOnce survives CLOSE", h.run("subscribedOnce"), true);
+
+  h.deviceStub.gatt.disconnect();   // 固件随即拆链，事件异步到达
+  await h.sleep(10);
+  ok("disconnect announced", h.logText().some(s => s === "已断开"));
+  ok("no forgotten-pairing guidance after a normal page exit",
+     !h.logText().some(s => s.includes("连接刚建立就断开")));
+  ok("no unpair guidance after a normal page exit",
+     !h.logText().some(s => s.includes("取消 OTP-LINK 的配对")));
+  eq("state reset by the drop", h.el("state").textContent, "未连接");
+  eq("subscribedOnce cleared by the disconnect",
+     h.run("subscribedOnce"), false);
+
+  // CLOSE 之后用户自己点「断开」收尾：同样只报「已断开」
+  await h.connect();
+  eq("reconnected and subscribed again", h.run("subscribedOnce"), true);
+  h.inject("OK LINK CLOSE\n");
+  await h.drain();
+  h.call('$("btn-connect").onclick()');   // 用户主动断开
+  await h.sleep(10);
+  eq("two 已断开 lines for the two teardowns",
+     h.logText().filter(s => s === "已断开").length, 2);
+  ok("no guidance after the user abort following CLOSE",
+     !h.logText().some(s => s.includes("连接刚建立就断开")));
+});
+
+await test("non-windows: clicking 断开 while the first subscription is in flight stays quiet (no refusal log, no pairWait residue)", async () => {
+  const h = makeHarness({ encryptedAfter: Infinity });
+  h.run("PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000");
+  h.pendSubscribe();   // 第一次 startNotifications 悬在飞行中
+  const conn = h.connect();
+  await sleep(20);
+  eq("state shows 连接中 while the subscribe is pending",
+     h.el("state").textContent, "连接中…");
+  eq("pairWait still false before any refusal", h.run("pairWait"), false);
+  h.call('$("btn-connect").onclick()');   // 用户点「断开」：断开事件先到
+  h.releaseSubscribe(true);               // 被拒随后落进已作废的代次
+  await conn;
+  ok("no refusal log after the abort",
+     !h.logText().some(s => s.includes("通知订阅被拒")));
+  ok("no waiting hint after the abort",
+     !h.logText().some(s => s.includes("等待配对")));
+  eq("pairWait left false by the dead flow", h.run("pairWait"), false);
+  ok("disconnect announced", h.logText().some(s => s === "已断开"));
+  eq("state reset", h.el("state").textContent, "未连接");
+  ok("no forgotten-pairing guidance for a user abort",
+     !h.logText().some(s => s.includes("连接刚建立就断开")));
+  ok("no 连接失败 for a user abort",
+     !h.logText().some(s => s.includes("连接失败")));
+});
+
 // ---------- recovery hint after repeated failures ----------
 
 await test("two consecutive connect failures suggest delete and re-pair; a success clears the counter", async () => {
@@ -764,6 +915,46 @@ await test("two consecutive connect failures suggest delete and re-pair; a succe
      h.logText().filter(s => s.includes("已连续")).length, hints);
 });
 
+// ---------- review p1 建议测试 5: gatt.connect() 直接拒绝的回归 ----------
+// 连接刚发起就被链路层拒绝（设备不在、配对状态损坏等）：走失败路径计
+// 数；第一次失败只有「连接失败」，不带任何「忘记配对」文案（§3.4 的指
+// 引只给「linkReady/订阅之前被对端拆链」的断开事件，connect 被拒没有
+// 断开事件）；连续两次后追加删除重配提示；连接从未建立，因此没有
+// 「已断开」，也不需要拆链。
+
+await test("gatt.connect() rejecting counts as failures; no forgotten-pairing wording on the first, recovery hint on the second", async () => {
+  const h = makeHarness();
+  h.setGattConnectError("NetworkError");
+  await h.connect();   // failure 1: requestDevice resolves, connect rejects
+  ok("first failure reported",
+     h.logText().some(s => s.includes("连接失败") && s.includes("NetworkError")),
+     h.logText().join("\n"));
+  ok("no forgotten-pairing guidance on the first connect rejection",
+     !h.logText().some(s => s.includes("连接刚建立就断开") || s.includes("忘记")));
+  ok("no recovery hint after a single failure",
+     !h.logText().some(s => s.includes("已连续")));
+  eq("one failure counted", h.run("connFails"), 1);
+  eq("state reset", h.el("state").textContent, "未连接");
+  ok("connect button usable again", !h.el("btn-connect").disabled);
+  eq("no 已断开 for a rejected connect (nothing was ever connected)",
+     h.logText().some(s => s === "已断开"), false);
+
+  await h.connect();   // failure 2
+  ok("recovery hint after the second consecutive rejection",
+     h.logText().some(s => s.includes("已连续 2 次连接失败") &&
+                         s.includes("删除") && s.includes("重新配对")),
+     h.logText().join("\n"));
+  eq("two failures counted", h.run("connFails"), 2);
+  ok("still no forgotten-pairing wording",
+     !h.logText().some(s => s.includes("连接刚建立就断开")));
+
+  h.setGattConnectError(null);
+  await h.connect();   // success clears the counter
+  ok("connected after the stub error cleared",
+     h.logText().some(s => s.includes("已连接 OTP-LINK")));
+  eq("counter cleared by the success", h.run("connFails"), 0);
+});
+
 // ---------- NotSupportedError / NotFoundError fail fast ----------
 
 await test("NotSupportedError / NotFoundError from startNotifications fail fast without waiting", async () => {
@@ -786,6 +977,233 @@ await test("NotSupportedError / NotFoundError from startNotifications fail fast 
   eq("NotFoundError: single attempt, no retries", h2.subAttempts(), 1);
   ok("NotFoundError reported via the failure path",
      h2.logText().some(s => s.includes("连接失败") && s.includes("NotFoundError")));
+});
+
+// ---------- review p1 §3: v1.7 firmware compatibility ----------
+// v1.7 固件的 TX 不带加密标志：未加密也订阅成功（encryptedAfter 0），页
+// 面连接流程照常可用，但成功日志必须保持中性——页面里任何地方都不得
+// 出现「链路已加密」（v1.7 显示它是假的，Web Bluetooth 也读不到加密状
+// 态）。v1.7 的配对在订阅成功后才进行，安卓上首条指令可能因配对未完
+// 成被拒（报错信息带 pair）：send() 等 PAIRING.sendRetryMs 自动重试一
+// 次，v1.8 订阅成功即配对完成，走不到这条重试。
+
+await test("v1.7 device: neutral success log without any encrypted-link claim; a pairing-error write is retried once automatically", async () => {
+  const h = makeHarness();   // 订阅一次成功（未加密也放行，即 v1.7 形态）
+  h.run("PAIRING.sendRetryMs = 5");
+  await h.connect();
+  eq("subscription succeeded on the first attempt", h.subAttempts(), 1);
+  ok("no refusal log at all",
+     !h.logText().some(s => s.includes("通知订阅被拒")));
+  ok("success log uses the neutral wording",
+     h.logText().some(s => s.includes("已连接 OTP-LINK，可以发送指令")),
+     h.logText().join("\n"));
+  ok("no log line claims an encrypted link",
+     !h.logText().some(s => s.includes("链路已加密")));
+  ok("the page source never mentions an encrypted-link claim",
+     !html.includes("链路已加密"));
+
+  // 首条指令被配对错误拒绝：自动延时重试一次
+  const pairErr = new Error("write failed: pairing is not completed");
+  pairErr.name = "NetworkError";
+  h.queueWriteError(pairErr);
+  h.auto("OK TIME\n");
+  h.call('$("btn-time").onclick()');
+  await h.drain();
+  ok("the retry was announced",
+     h.logText().some(s => s.includes("配对尚未完成，稍后重试一次")));
+  eq("exactly one completed line reached the device",
+     h.written().length, 1);
+  ok("the completed line is the TIME command",
+     (h.written()[0] || "").startsWith("TIME "));
+  eq("the command was sent twice (→ logged once per attempt)",
+     h.logText().filter(s => s.startsWith("→ TIME ")).length, 2);
+  ok("TIME answered after the retry",
+     h.logText().some(s => s.includes("← OK TIME")));
+  ok("no 发送失败 left after the successful retry",
+     !h.logText().some(s => s.includes("发送失败")));
+  ok("the sendRetryMs wait was scheduled",
+     h.waits().includes(5), JSON.stringify(h.waits()));
+
+  // 与配对无关的错误不重试：直接报「发送失败」
+  const plainErr = new Error("write failed for some other reason");
+  h.queueWriteError(plainErr);
+  h.call('$("btn-list").onclick()');
+  await h.drain();
+  ok("a non-pairing error reports 发送失败 immediately",
+     h.logText().some(s => s.includes("发送失败") && s.includes("some other reason")));
+  eq("no retry announcement for a non-pairing error",
+     h.logText().filter(s => s.includes("配对尚未完成，稍后重试一次")).length, 1);
+});
+
+// ---------- review p1 §7: bluetooth handshake timeout ----------
+// 握手看门狗只管「requestDevice 返回 → 第一次订阅尝试出结果」这一段
+// （gatt 连接、服务/特征发现、第一次 startNotifications 任一卡死，到点
+// 中止；参考页在 Windows 上卡过 69 秒只能刷新页面）。第一次订阅被拒
+// 进入「等待配对」后看门狗挂起，改由等待窗口管（见下面两个用例）。中
+// 止走失败路径：计入连续失败、提示「连接超时，请重试」，绝不出现
+// 「忘记配对」文案；按钮恢复可用，gatt 被主动断开（disconnect 同时取
+// 消挂起的 connect）。连续两次超时累计出删除重配提示。
+
+await test("handshake timeout (connect/discovery/first subscription hang): a first startNotifications that never settles is aborted after HANDSHAKE.timeoutMs with 连接超时，请重试, counted, no forgotten-pairing wording", async () => {
+  const h = makeHarness({ encryptedAfter: Infinity });
+  h.run("HANDSHAKE.timeoutMs = 120; PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000");
+  h.pendSubscribe();   // 第一次订阅悬死：既不成功也不被拒（卡死形态）
+  await h.connect();
+  ok("timeout reported through the failure path",
+     h.logText().some(s => s.includes("连接失败") && s.includes("连接超时，请重试")),
+     h.logText().join("\n"));
+  ok("no forgotten-pairing wording anywhere",
+     !h.logText().some(s => s.includes("连接刚建立就断开") ||
+                         s.includes("忘记这台电脑的配对")));
+  eq("timeout counted as one failure", h.run("connFails"), 1);
+  ok("no recovery hint after a single timeout",
+     !h.logText().some(s => s.includes("已连续")));
+  eq("gatt disconnected by the abort", h.deviceStub.gatt.connected, false);
+  eq("device cleared by the abort", h.run("device"), null);
+  eq("state reset after the abort", h.el("state").textContent, "未连接");
+  ok("connect button usable again", !h.el("btn-connect").disabled);
+  eq("the watchdog fired exactly at HANDSHAKE.timeoutMs (watchdog arming + the hung attempt's bound timer)",
+     JSON.stringify(h.waits()), JSON.stringify([120, 120]));
+
+  // 第二次超时：累计两次，出现删除重配提示
+  h.pendSubscribe();
+  await h.connect();
+  ok("recovery hint after two consecutive timeouts",
+     h.logText().some(s => s.includes("已连续 2 次连接失败")),
+     h.logText().join("\n"));
+  eq("two failures counted", h.run("connFails"), 2);
+  ok("still no forgotten-pairing wording after two timeouts",
+     !h.logText().some(s => s.includes("连接刚建立就断开")));
+  ok("no pairing-wait timeout line on the abort path",
+     !h.logText().some(s => s.includes("等待配对超时")));
+});
+
+// ---------- 主会话决定：等待配对不受握手超时约束；每次尝试各有上界 ----------
+// 30 秒握手超时只管到「第一次订阅尝试出结果」；第一次被拒进入「等待
+// 配对」后看门狗挂起，改由等待循环自己的窗口（PAIRING.maxWaitMs，从
+// 第一次被拒起算）管。配对慢（超过握手窗口、在等待窗口内完成）必须成
+// 功；等待窗口到期才放弃，报「等待配对超时，请重试」。
+// 等待期间的每一次订阅重试另带同一个 30 秒上界（桩里用缩短的
+// HANDSHAKE.timeoutMs 作假时钟推进）：悬死（挂起不返回，hangAttempts）
+// 按这一轮仍被拒处理，记「订阅无响应，继续等待配对…」后继续等待；总
+// 窗口到点仍按「等待配对超时」放弃。第一次尝试挂起走握手超时路径（见
+// 上一节的 handshake timeout 用例，即 (d)）。
+
+await test("a refused first subscription suspends the handshake watchdog: pairing completing well past HANDSHAKE.timeoutMs still connects without any timeout log", async () => {
+  const h = makeHarness({ encryptedAfter: 5 });   // 前 5 次被拒，第 6 次成功
+  // 握手窗口 100ms 就到期；重试每 25ms 一次，第 6 次在 ~125ms 才成功——
+  // 若看门狗没被挂起，100ms 时就会以「连接超时」中止
+  h.run("HANDSHAKE.timeoutMs = 100; PAIRING.retryMs = 25; PAIRING.maxWaitMs = 60000");
+  await h.connect();
+  eq("subscription succeeded on attempt 6, past the handshake mark",
+     h.subAttempts(), 6);
+  ok("connected with the neutral success log",
+     h.logText().some(s => s.includes("已连接 OTP-LINK，可以发送指令")));
+  ok("no handshake-timeout log although the wait outlasted HANDSHAKE.timeoutMs",
+     !h.logText().some(s => s.includes("连接超时")));
+  ok("no pairing-wait-timeout log either",
+     !h.logText().some(s => s.includes("等待配对超时")));
+  eq("no failure counted", h.run("connFails"), 0);
+  eq("waits: watchdog arming, then per attempt its 30 s bound timer followed by the retryMs sleep",
+     JSON.stringify(h.waits()),
+     JSON.stringify([100, 100, 25, 100, 25, 100, 25, 100, 25, 100, 25, 100]));
+});
+
+await test("the pairing window outlasts the suspended watchdog: no pairing within PAIRING.maxWaitMs gives 等待配对超时，请重试, one failure counted, no forgotten-pairing wording, buttons recover", async () => {
+  const h = makeHarness({ encryptedAfter: Infinity });
+  // 等待窗口 250ms，握手窗口 80ms：看门狗在第一次被拒（~0ms）时已挂起，
+  // 全程不得报「连接超时」；250ms 到期后由等待窗口放弃
+  h.run("HANDSHAKE.timeoutMs = 80; PAIRING.retryMs = 10; PAIRING.maxWaitMs = 250");
+  await h.connect();
+  ok("pairing-wait timeout guidance logged with the retry prompt",
+     h.logText().some(s => s.includes("等待配对超时，请重试") &&
+                         s.includes("配对提示") && s.includes("OTP-LINK")),
+     h.logText().join("\n"));
+  ok("reported through the failure path",
+     h.logText().some(s => s.includes("连接失败") && s.includes("等待配对超时")));
+  ok("no handshake-timeout message although the wait ran past HANDSHAKE.timeoutMs",
+     !h.logText().some(s => s.includes("连接超时")));
+  ok("nothing was ever written", h.written().length === 0);
+  eq("one failure counted", h.run("connFails"), 1);
+  ok("no recovery hint after a single failure",
+     !h.logText().some(s => s.includes("已连续")));
+  ok("no forgotten-pairing wording anywhere",
+     !h.logText().some(s => s.includes("连接刚建立就断开") ||
+                         s.includes("忘记这台电脑的配对")));
+  eq("gatt disconnected after the pairing timeout", h.deviceStub.gatt.connected, false);
+  eq("device cleared", h.run("device"), null);
+  eq("state reset", h.el("state").textContent, "未连接");
+  ok("connect button usable again", !h.el("btn-connect").disabled);
+  eq("the first scheduled wait is the (suspended) watchdog arming",
+     h.waits()[0], 80);
+  ok("every scheduled wait is a per-attempt bound timer (80) or a retryMs sleep (10) — the pairing window is checked, never scheduled",
+     h.waits().every(ms => ms === 80 || ms === 10),
+     JSON.stringify(h.waits()));
+  eq("attempt-bound timers outnumber retry sleeps by exactly two (watchdog + the final attempt that tripped the window)",
+     h.waits().filter(ms => ms === 80).length,
+     h.waits().filter(ms => ms === 10).length + 2);
+});
+
+// (e) 等待配对期间某次重试挂起 30 秒（假时钟：缩短的 HANDSHAKE.timeoutMs
+// 到点）：按这一轮仍被拒处理，记「订阅无响应，继续等待配对…」，等待循
+// 环继续，之后配对完成仍能连上——页面不停在「等待配对…」。
+
+await test("a hung retry during the pairing wait logs 订阅无响应，继续等待配对… and the loop keeps going: pairing completing afterwards still connects", async () => {
+  const h = makeHarness({ encryptedAfter: 3, hangAttempts: [2] });
+  // 第 1 次被拒进入等待；第 2 次挂起到 60ms 上界；第 3 次被拒；第 4 次
+  // 成功——全程 60 秒等待窗口（60000）远未到点
+  h.run("HANDSHAKE.timeoutMs = 60; PAIRING.retryMs = 20; PAIRING.maxWaitMs = 60000");
+  await h.connect();
+  eq("four attempts made (refused, hung, refused, success)",
+     h.subAttempts(), 4);
+  ok("the no-response line was logged for the hung attempt",
+     h.logText().some(s => s.includes("订阅无响应，继续等待配对…")));
+  ok("the normal retry line still appears for the refused attempt",
+     h.logText().some(s => s.includes("通知订阅重试第")));
+  ok("connected with the neutral success log after the stall",
+     h.logText().some(s => s.includes("已连接 OTP-LINK，可以发送指令")));
+  ok("no handshake-timeout log",
+     !h.logText().some(s => s.includes("连接超时")));
+  ok("no pairing-wait-timeout log",
+     !h.logText().some(s => s.includes("等待配对超时")));
+  eq("no failure counted", h.run("connFails"), 0);
+  eq("state shows 已连接", h.el("state").textContent, "已连接");
+  eq("waits: watchdog, then per attempt its bound timer and the retryMs sleep",
+     JSON.stringify(h.waits()),
+     JSON.stringify([60, 60, 20, 60, 20, 60, 20, 60]));
+});
+
+// (f) 等待配对期间重试一直挂起：60 秒总窗口到期后按「等待配对超时」
+// 放弃——悬死的重试不能让页面永远停在「等待配对…」，也不能绕过总窗口。
+
+await test("retries that keep hanging during the pairing wait still hit the PAIRING.maxWaitMs window: 等待配对超时，请重试 after no-response lines, one failure, no forgotten-pairing wording", async () => {
+  const h = makeHarness({ encryptedAfter: 1, hangAttempts: [2, 3, 4, 5, 6, 7, 8] });
+  // 第 1 次被拒进入等待（60 秒窗口缩到 200ms）；之后每次重试都挂起：
+  // 60ms 悬死 + 15ms 睡眠一个循环，第 4 次悬死到点时总窗口已过
+  h.run("HANDSHAKE.timeoutMs = 60; PAIRING.retryMs = 15; PAIRING.maxWaitMs = 200");
+  await h.connect();
+  ok("pairing-wait timeout guidance logged",
+     h.logText().some(s => s.includes("等待配对超时，请重试")),
+     h.logText().join("\n"));
+  ok("reported through the failure path",
+     h.logText().some(s => s.includes("连接失败") && s.includes("等待配对超时")));
+  ok("at least one no-response line before the window expired",
+     h.logText().filter(s => s.includes("订阅无响应，继续等待配对…")).length >= 1);
+  ok("no normal retry lines (every post-first attempt hung instead of being refused)",
+     !h.logText().some(s => s.includes("通知订阅重试第")));
+  ok("no handshake-timeout message",
+     !h.logText().some(s => s.includes("连接超时")));
+  ok("no forgotten-pairing wording anywhere",
+     !h.logText().some(s => s.includes("连接刚建立就断开") ||
+                         s.includes("忘记这台电脑的配对")));
+  eq("one failure counted", h.run("connFails"), 1);
+  eq("gatt disconnected", h.deviceStub.gatt.connected, false);
+  eq("device cleared", h.run("device"), null);
+  eq("state reset", h.el("state").textContent, "未连接");
+  ok("connect button usable again", !h.el("btn-connect").disabled);
+  eq("waits: watchdog + four hung attempts' bound timers with three retryMs sleeps (deterministic schedule)",
+     JSON.stringify(h.waits()),
+     JSON.stringify([60, 60, 15, 60, 15, 60, 15, 60]));
 });
 
 // ---------- export validation ----------
@@ -1072,6 +1490,81 @@ await test("link banners on the serial link: CLOSE disables actions with the por
   h.serialPush("OK LIST 0\n");
   await h.drain();
   ok("LIST answered after re-entry", h.logText().some(s => s.includes("← OK LIST 0")));
+});
+
+// ---------- review p1 建议测试 8: 串口先开、设备后进联机页 ----------
+// 「设备先开联机页、再插数据线」的顺序里，固件发 OPEN 时 USB 还没连
+// 接，横幅到不了电脑，所以页面在串口打开时乐观地按就绪处理，不能等
+// OPEN。之后设备进入联机页送来 OPEN（只记日志）、离开送来 CLOSE（清就
+// 绪）、重进再送 OPEN（恢复就绪）——整个生命周期横幅与就绪联动正确。
+
+await test("serial: port opened while the device is outside the online page — optimistic readiness stands, OPEN/CLOSE/OPEN cycle keeps the link in step", async () => {
+  const h = makeHarness();
+  await h.connectSerial();   // 设备还在别的页面：OPEN 在插线前已经错过
+  eq("fresh serial link treated as ready without any banner (it must not wait for an OPEN that was already sent)",
+     h.run("linkReady"), true);
+  ok("action buttons enabled right after open",
+     ["btn-time", "btn-list", "btn-export", "btn-add"].every(id => !h.el(id).disabled));
+
+  // 设备这时才进入联机页：横幅只记录，就绪状态不变
+  h.serialPush("OK LINK OPEN\n");
+  await h.drain();
+  ok("OPEN logged as entering the online page",
+     h.logText().some(s => s.includes("设备已进入联机页")));
+  eq("readiness unchanged by the banner", h.run("linkReady"), true);
+  h.call('$("btn-list").onclick()');
+  h.serialPush("OK LIST 0\n");
+  await h.drain();
+  ok("commands flow once the device page is open",
+     h.logText().some(s => s.includes("← OK LIST 0")));
+
+  // 设备离开联机页：CLOSE 清就绪、按钮禁用；重进：OPEN 恢复就绪
+  h.serialPush("OK LINK CLOSE\n");
+  await h.drain();
+  eq("CLOSE clears readiness", h.run("linkReady"), false);
+  ok("action buttons disabled after CLOSE",
+     ["btn-time", "btn-list", "btn-export", "btn-add"].every(id => h.el(id).disabled));
+  h.serialPush("OK LINK OPEN\n");
+  await h.drain();
+  eq("OPEN restores readiness after re-entry", h.run("linkReady"), true);
+  ok("action buttons enabled again after re-entry",
+     ["btn-time", "btn-list", "btn-export", "btn-add"].every(id => !h.el(id).disabled));
+  h.call('$("btn-list").onclick()');
+  h.serialPush("OK LIST 1\n");
+  await h.drain();
+  ok("commands flow again after re-entry",
+     h.logText().some(s => s.includes("← OK LIST 1")));
+});
+
+// ---------- review p1 §7: serial disconnect window ----------
+// serialDisconnect 先摘 serialPort 标志、再异步关端口；关端口期间
+// serialClosing 让两个连接按钮保持禁用并显示「正在断开…」（避免撞上
+// 「端口已被占用」或拉起另一种传输），try/finally 保证标志一定复位。
+
+await test("serial disconnect window: both connect buttons stay disabled showing 正在断开… until the port closes, flags reset in the finally", async () => {
+  const h = makeHarness();
+  await h.connectSerial();
+  h.pendWriterClose();   // writer.close 悬住：关端口窗口被拉长到 1 秒上限
+  const disc = h.connectSerial();   // 点「断开数据线」
+  await sleep(20);
+  eq("serialClosing set during the close window", h.run("serialClosing"), true);
+  eq("bluetooth button disabled while closing", h.el("btn-connect").disabled, true);
+  eq("serial button disabled while closing", h.el("btn-serial").disabled, true);
+  eq("go button disabled while closing", h.el("btn-bt-go").disabled, true);
+  eq("serial button shows 正在断开…", h.el("btn-serial").textContent, "正在断开…");
+  eq("state shows 正在断开…", h.el("state").textContent, "正在断开…");
+  eq("action buttons disabled while closing", h.el("btn-list").disabled, true);
+  await disc;
+  await h.drain();
+  eq("serialClosing reset by the finally", h.run("serialClosing"), false);
+  eq("state back to 未连接 after the close", h.el("state").textContent, "未连接");
+  eq("serial button back to 数据线连接", h.el("btn-serial").textContent, "数据线连接");
+  ok("bluetooth button usable again", !h.el("btn-connect").disabled);
+  eq("port closed despite the hung writer.close", h.serialClosed(), true);
+  eq("teardown order intact through the closing window",
+     JSON.stringify(h.serialOps()),
+     JSON.stringify(["cancel", "readerRelease", "writerClose", "writerRelease",
+                     "rts", "dtr", "close"]));
 });
 
 // ---------- busy guard and disconnect reset ----------

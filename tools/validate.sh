@@ -53,6 +53,7 @@ resolve_actionlint() {
 run_static_checks() {
     local actionlint_bin
     local actionlint_skipped=0
+    local node_skipped=0
     local test_dir
     local dead_strip_flag
 
@@ -183,10 +184,15 @@ run_static_checks() {
     if command -v node >/dev/null 2>&1; then
         node tests/test_otp_ble.mjs
     else
+        node_skipped=1
         echo "otp_ble.mjs: SKIPPED (node not installed; web behaviour tests not run)"
     fi
     rm -rf "${test_dir}"
-    echo "Host tests: PASS"
+    if [[ "${node_skipped}" == 1 ]]; then
+        echo "Host tests: PASS with otp_ble.mjs SKIPPED (report it as not run)"
+    else
+        echo "Host tests: PASS"
+    fi
     if [[ "${demo_present}" != 1 ]]; then
         echo "Baseline demo tests: SKIPPED (main/demo.h is absent; report them as not run)"
     fi
