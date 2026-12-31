@@ -344,7 +344,10 @@ function makeHarness(opts = {}) {
       throw e;
     }
     if (subAttempts <= encryptedAfter) {
-      const e = new Error("GATT encryption required before notifications");
+      // opts.subMessage models the real browsers: Windows answers an
+      // unpaired subscription with "GATT Error: Not paired." (trailing
+      // full stop), seen on device 2026-12-31.
+      const e = new Error(opts.subMessage || "GATT encryption required before notifications");
       e.name = "NetworkError";
       throw e;
     }
@@ -757,6 +760,27 @@ await test("windows: subscription refusal stops after one attempt with guidance,
   eq("still not counted", h.run("connFails"), 0);
   eq("no recovery hint on the refusal path",
      h.logText().filter(s => s.includes("已连续")).length, 0);
+});
+
+await test("windows: a browser error that ends with a full stop is not followed by a second 。 (device log 2026-12-31: Not paired.。)", async () => {
+  const h = makeHarness({ userAgent: WIN_UA, encryptedAfter: Infinity,
+                          subMessage: "GATT Error: Not paired." });
+  await h.connect();   // gate
+  await h.go();        // refused once with the real Windows message
+  const line = h.logText().find(s => s.includes("通知订阅被拒（链路未加密）")) || "";
+  ok("the browser's own full stop is dropped before the Chinese sentence continues",
+     line.includes("NetworkError: GATT Error: Not paired。Windows 无法从网页发起配对"),
+     line);
+  ok("no doubled punctuation", !line.includes(".。") && !line.includes("。。"), line);
+});
+
+await test("non-windows: the same full-stop error is clean in the pairing-wait line too", async () => {
+  const h = makeHarness({ encryptedAfter: 1, subMessage: "GATT Error: Not paired." });
+  h.run("PAIRING.retryMs = 5; PAIRING.maxWaitMs = 60000");
+  await h.connect();
+  const line = h.logText().find(s => s.includes("等待配对")) || "";
+  ok("dropped before the comma", line.includes("Not paired，等待配对"), line);
+  ok("no doubled punctuation", !line.includes(".，"), line);
 });
 
 await test("windows: a serial round trip does not latch the bluetooth gate", async () => {
